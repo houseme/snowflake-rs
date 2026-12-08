@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- The `metrics` feature now uses `metrics` 0.25. Applications must use a recorder or exporter built for `metrics` 0.25 to receive these metrics; a recorder registered with 0.24 is independent.
+
 ## [2.2.0] - 2026-10-02
 
 ### Fixed

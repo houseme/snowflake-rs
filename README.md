@@ -94,6 +94,8 @@ snowflake_me = { version = "2.2.0", features = ["full"] }
 | `use-strong-cas` | No | Use `compare_exchange` instead of `compare_exchange_weak`. Eliminates spurious CAS failures; performance depends on hardware and workload. |
 | `full` | No | Enables `std`, `serde`, `tracing`, `metrics`, and `ip-fallback`; retains weak CAS. |
 
+On `main`, the `metrics` feature uses `metrics` 0.25. Use a recorder or exporter built for 0.25: a recorder registered with 0.24 will not receive these metrics.
+
 ### 2. Basic Usage
 
 ```rust

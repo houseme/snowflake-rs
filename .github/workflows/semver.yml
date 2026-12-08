@@ -19,6 +19,6 @@ jobs:
         with:
           fetch-depth: 0
       - name: Run cargo-semver-checks
-        uses: obi1kenobi/cargo-semver-checks-action@v2.9
+        uses: obi1kenobi/cargo-semver-checks-action@v2.10
         with:
           rust-toolchain: stable

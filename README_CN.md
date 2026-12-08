@@ -94,6 +94,8 @@ snowflake_me = { version = "2.2.0", features = ["full"] }
 | `use-strong-cas` | 否 | 使用 `compare_exchange` 替代 `compare_exchange_weak`。消除伪 CAS 失败；性能取决于硬件和负载。 |
 | `full` | 否 | 启用 `std`、`serde`、`tracing`、`metrics`、`ip-fallback`，保留 weak CAS。 |
 
+当前 `main` 的 `metrics` 特性使用 `metrics` 0.25。请使用基于 0.25 的 recorder 或 exporter；通过 0.24 注册的 recorder 无法接收这些指标。
+
 ### 2. 基本用法
 
 ```rust

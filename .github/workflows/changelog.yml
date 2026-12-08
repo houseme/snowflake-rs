@@ -25,6 +25,6 @@ jobs:
         env:
           OUTPUT: CHANGELOG.md
       - name: Attach changelog to release
-        uses: softprops/action-gh-release@v3.0.3
+        uses: softprops/action-gh-release@v3.0.5
         with:
           body_path: CHANGELOG.md
