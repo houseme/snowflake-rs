@@ -1,9 +1,56 @@
 #![allow(missing_docs)]
 
 use proptest::prelude::*;
-use snowflake_me::DecomposedSnowflake;
+use snowflake_me::{DecomposedSnowflake, Snowflake};
 
 proptest! {
+    #[test]
+    fn mixed_batches_match_the_wire_layout(
+        dc_bits in 0u8..=16,
+        machine_bits in 0u8..=16,
+        split in 0u8..=63,
+        raw in any::<u64>(),
+        dc in any::<u16>(),
+        machine in any::<u16>(),
+        requested in 1usize..=128,
+    ) {
+        let available = 63 - dc_bits - machine_bits;
+        let seq_bits = split % (available + 1);
+        let time_bits = available - seq_bits;
+        let dc = dc & ((1u64 << dc_bits) - 1) as u16;
+        let machine = machine & ((1u64 << machine_bits) - 1) as u16;
+        let time = raw & ((1u64 << time_bits) - 1);
+        let sf = Snowflake::builder()
+            .start_time(0)
+            .clock_source(move || time as i64)
+            .data_center_id(&|| Ok(dc))
+            .machine_id(&|| Ok(machine))
+            .bit_len_time(time_bits)
+            .bit_len_sequence(seq_bits)
+            .bit_len_data_center_id(dc_bits)
+            .bit_len_machine_id(machine_bits)
+            .finalize()
+            .unwrap();
+        // Stay within one tick, even if the sequence has zero bits.
+        let count = (requested as u64).min(1u64 << seq_bits) as usize;
+        let mut ids = vec![sf.next_id().unwrap()];
+        let middle = (count - 1) / 2;
+        ids.extend(sf.clone().next_ids(middle).unwrap());
+        sf.next_ids_into(count - middle - 1, &mut ids).unwrap();
+        prop_assert_eq!(ids.len(), count);
+        let prefix = (time << (dc_bits + machine_bits + seq_bits))
+            | (u64::from(dc) << (machine_bits + seq_bits))
+            | (u64::from(machine) << seq_bits);
+        for (seq, id) in ids.into_iter().enumerate() {
+            prop_assert_eq!(id.as_u64(), prefix | seq as u64);
+            let parts = sf.decompose(id);
+            prop_assert_eq!(
+                (parts.time, parts.data_center_id, parts.machine_id, parts.sequence),
+                (time, u64::from(dc), u64::from(machine), seq as u64)
+            );
+        }
+    }
+
     #[test]
     fn decompose_roundtrip(id in 0u64..(1u64 << 63)) {
         let decomposed = DecomposedSnowflake::decompose(id, 41, 12, 5, 5);
@@ -18,7 +65,7 @@ proptest! {
 #[cfg(feature = "std")]
 mod std_tests {
     use super::*;
-    use snowflake_me::{Snowflake, SnowflakeId};
+    use snowflake_me::SnowflakeId;
     use std::collections::HashSet;
     use std::sync::{Arc, Mutex};
     use std::thread;

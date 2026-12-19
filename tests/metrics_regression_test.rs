@@ -115,3 +115,31 @@ fn zero_sequence_width_has_finite_full_utilization() {
         .unwrap();
     assert_eq!(utilization, 1.0);
 }
+
+#[test]
+fn timed_out_batches_count_only_the_successful_prefix() {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    metrics::with_local_recorder(&recorder, || {
+        let sf = Snowflake::builder()
+            .machine_id(&|| Ok(0))
+            .data_center_id(&|| Ok(0))
+            .bit_len_time(51)
+            .bit_len_sequence(2)
+            .start_time(0)
+            .clock_source(|| 100)
+            .wait_timeout(std::time::Duration::ZERO)
+            .finalize()
+            .unwrap();
+        sf.next_id().unwrap();
+        let mut ids = Vec::new();
+        assert!(matches!(
+            sf.next_ids_into(4, &mut ids),
+            Err(snowflake_me::Error::WaitTimeout)
+        ));
+        assert_eq!(ids.len(), 3);
+    });
+    let values = counters(&snapshotter);
+    assert_eq!(values["snowflake_ids_generated_total"], 4);
+    assert_eq!(values["snowflake_sequence_exhaustion_total"], 1);
+}

@@ -139,7 +139,7 @@ impl SnowflakeId {
     /// Returns [`Error::ParseIdFailed`] if the input is empty, contains characters outside
     /// the base32 alphabet or the value overflows `u64`.
     pub fn from_base32(s: &str) -> Result<Self, Error> {
-        Self::from_positional(s, &BASE32_LOOKUP, 32)
+        Self::from_positional::<32>(s, &BASE32_LOOKUP)
     }
 
     /// Decode a [`base58`](Self::base58)-encoded string back into a `SnowflakeId`.
@@ -149,11 +149,11 @@ impl SnowflakeId {
     /// Returns [`Error::ParseIdFailed`] if the input is empty, contains characters outside
     /// the base58 alphabet or the value overflows `u64`.
     pub fn from_base58(s: &str) -> Result<Self, Error> {
-        Self::from_positional(s, &BASE58_LOOKUP, 58)
+        Self::from_positional::<58>(s, &BASE58_LOOKUP)
     }
 
     /// Shared positional-notation decoder for the custom-alphabet encodings.
-    fn from_positional(s: &str, lookup: &[u8; 256], base: u64) -> Result<Self, Error> {
+    fn from_positional<const BASE: u64>(s: &str, lookup: &[u8; 256]) -> Result<Self, Error> {
         if s.is_empty() {
             return Err(Error::ParseIdFailed("encoded ID must not be empty".into()));
         }
@@ -167,7 +167,7 @@ impl SnowflakeId {
                 )));
             }
             result = result
-                .checked_mul(base)
+                .checked_mul(BASE)
                 .and_then(|r| r.checked_add(u64::from(value)))
                 .ok_or_else(|| Error::ParseIdFailed("encoded value overflowed u64".into()))?;
         }

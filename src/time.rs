@@ -9,12 +9,36 @@
 //! Time source abstraction supporting both `std` and `no_std` environments.
 
 #[cfg(feature = "std")]
-use jiff::Timestamp;
+use std::time::SystemTime;
 
 /// Get current time in milliseconds since Unix epoch (std version).
 #[cfg(feature = "std")]
 pub(crate) fn current_millis() -> i64 {
-    Timestamp::now().as_millisecond()
+    unix_millis(SystemTime::now())
+}
+
+#[cfg(feature = "std")]
+fn unix_millis(time: SystemTime) -> i64 {
+    // Truncate fractional milliseconds toward zero on both sides of the
+    // epoch. Even Duration::MAX in milliseconds fits in i128.
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
+        Err(e) => i64::try_from(-(e.duration().as_millis() as i128)).unwrap_or(i64::MIN),
+    }
+}
+
+#[cfg(all(test, feature = "std", not(loom)))]
+#[test]
+fn system_time_truncates_submillisecond_fractions_toward_zero() {
+    use std::time::Duration;
+    let epoch = SystemTime::UNIX_EPOCH;
+    assert_eq!(unix_millis(epoch), 0);
+    for micros in [999, 1_000, 1_999, 1_234_567] {
+        let d = Duration::from_micros(micros);
+        let ms = (micros / 1_000) as i64;
+        assert_eq!(unix_millis(epoch + d), ms);
+        assert_eq!(unix_millis(epoch - d), -ms);
+    }
 }
 
 // --- no_std time source ---

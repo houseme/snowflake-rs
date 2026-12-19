@@ -1,7 +1,7 @@
 #![allow(missing_docs)]
 #![cfg(not(loom))]
 
-use snowflake_me::{ClockDriftStrategy, Error, Snowflake};
+use snowflake_me::{ClockDriftStrategy, DecomposedSnowflake, Error, Snowflake};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
@@ -196,6 +196,67 @@ fn exhausted_final_timestamp_returns_time_limit_without_waiting() {
         .unwrap();
     sf.next_id().unwrap();
     assert!(matches!(sf.next_id(), Err(Error::OverTimeLimit)));
+}
+
+#[test]
+fn last_representable_clock_reading_exhausts_even_with_time_bits_left() {
+    for strategy in [
+        ClockDriftStrategy::Wait,
+        ClockDriftStrategy::Error,
+        ClockDriftStrategy::LastTimestamp,
+    ] {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let clock_reads = reads.clone();
+        let sf = Snowflake::builder()
+            .machine_id(&|| Ok(1))
+            .data_center_id(&|| Ok(2))
+            .start_time(i64::MAX - 1)
+            .clock_source(move || {
+                assert!(
+                    clock_reads.fetch_add(1, Ordering::Relaxed) < 10,
+                    "unbounded wait"
+                );
+                i64::MAX
+            })
+            .clock_drift_strategy(strategy)
+            .bit_len_time(52)
+            .bit_len_sequence(1)
+            .finalize()
+            .unwrap();
+        let mut ids = vec![sf.next_id().unwrap()];
+        assert!(matches!(
+            sf.next_ids_into(2, &mut ids),
+            Err(Error::OverTimeLimit)
+        ));
+        assert_eq!(
+            ids,
+            [
+                sf.compose(1, 2, 1, 0).unwrap(),
+                sf.compose(1, 2, 1, 1).unwrap()
+            ]
+        );
+        let before = reads.load(Ordering::Relaxed);
+        assert!(matches!(sf.clone().next_id(), Err(Error::OverTimeLimit)));
+        assert_eq!(reads.load(Ordering::Relaxed), before);
+        // The wire layout itself can still represent larger elapsed values.
+        assert!(sf.compose(2, 2, 1, 0).is_ok());
+    }
+}
+
+#[test]
+fn wide_elapsed_times_saturate_only_when_conversion_overflows() {
+    let parts = |time| DecomposedSnowflake::decompose(time, 63, 0, 0, 0);
+    let max_whole_ms = i64::MAX as u64 / 1_000_000;
+    assert_eq!(
+        parts(max_whole_ms).nanos_time(),
+        max_whole_ms as i64 * 1_000_000
+    );
+    assert_eq!(parts(max_whole_ms + 1).nanos_time(), i64::MAX);
+    assert_eq!(parts(i64::MAX as u64).nanos_time(), i64::MAX);
+    assert_eq!(parts(i64::MAX as u64).absolute_millis(i64::MIN), -1);
+    assert_eq!(parts(1).absolute_millis(i64::MAX), i64::MAX);
+    assert_eq!(parts(1 << 63).absolute_millis(i64::MIN), 0);
+    assert_eq!(parts(u64::MAX).absolute_millis(0), i64::MAX);
 }
 
 #[cfg(feature = "std")]

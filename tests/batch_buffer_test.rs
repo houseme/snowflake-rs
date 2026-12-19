@@ -106,3 +106,72 @@ fn clones_share_reservations_across_single_and_buffer_calls() {
         .collect();
     assert_eq!(sequences, (0..12).collect::<Vec<_>>());
 }
+
+#[test]
+fn final_batch_includes_the_largest_signed_id_and_preserves_the_prefix() {
+    let sf = Snowflake::builder()
+        .machine_id(&|| Ok(31))
+        .data_center_id(&|| Ok(31))
+        .start_time(0)
+        .clock_source(|| (1 << 41) - 1)
+        .finalize()
+        .unwrap();
+    let mut ids = vec![SnowflakeId::new(42)];
+    assert!(matches!(
+        sf.next_ids_into(4_097, &mut ids),
+        Err(Error::OverTimeLimit)
+    ));
+    assert_eq!(ids[0], 42u64);
+    assert_eq!(ids.len(), 4_097);
+    assert!(
+        ids[1..]
+            .windows(2)
+            .all(|w| w[0].as_u64() + 1 == w[1].as_u64())
+    );
+    assert_eq!(ids[4_096].int64(), i64::MAX);
+    assert!(matches!(sf.next_id(), Err(Error::OverTimeLimit)));
+}
+
+#[test]
+fn a_competing_tick_requires_a_fresh_clock_read_before_retrying() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicI64;
+
+    // Run one competing reservation inside the clock callback, after the
+    // outer state load but before its CAS. No scheduler timing is needed.
+    let competitor = Arc::new(Mutex::new(None::<Snowflake>));
+    let pending = competitor.clone();
+    let now = Arc::new(AtomicI64::new(100));
+    let clock = now.clone();
+    let sf = Snowflake::builder()
+        .start_time(0)
+        .clock_source(move || {
+            let sampled = clock.load(Ordering::Relaxed);
+            let other = pending.lock().unwrap().take();
+            if let Some(other) = other {
+                clock.store(101, Ordering::Relaxed);
+                let id = other.next_id().unwrap();
+                assert_eq!(other.decompose(id).time, 101);
+                clock.store(99, Ordering::Relaxed);
+            }
+            sampled
+        })
+        .machine_id(&|| Ok(1))
+        .data_center_id(&|| Ok(2))
+        .clock_drift_strategy(ClockDriftStrategy::Error)
+        .finalize()
+        .unwrap();
+    sf.next_id().unwrap();
+    *competitor.lock().unwrap() = Some(sf.clone());
+    let mut ids = Vec::new();
+    assert!(matches!(
+        sf.next_ids_into(2, &mut ids),
+        Err(Error::ClockDrift {
+            last_time: 101,
+            current_time: 99
+        })
+    ));
+    assert!(ids.is_empty());
+    now.store(101, Ordering::Relaxed);
+    assert_eq!(sf.next_id().unwrap(), sf.compose(101, 2, 1, 1).unwrap());
+}

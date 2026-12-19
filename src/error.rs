@@ -42,7 +42,8 @@ pub enum Error {
     #[error("check_data_center_id returned false")]
     CheckDataCenterIdFailed,
 
-    /// The elapsed time exceeds the maximum value representable by the configured time bit length.
+    /// The elapsed time exceeds the configured time width or no later ID fits
+    /// the clock's signed millisecond range.
     ///
     /// This occurs when the generator has been running for longer than the timestamp
     /// field can represent (e.g., ~69 years with the default 41-bit time field).

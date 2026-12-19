@@ -114,6 +114,28 @@ fn zero_width_data_center_id_rejects_nonzero_values() {
 }
 
 #[test]
+fn data_center_resolution_and_validation_fail_independently() {
+    let failed = builder()
+        .data_center_id(&|| Err("unavailable".into()))
+        .check_data_center_id(&|_| panic!("invalid ID must not reach validation"))
+        .finalize();
+    assert!(matches!(failed, Err(Error::DataCenterIdFailed(_))));
+    let rejected = builder()
+        .data_center_id(&|| Ok(7))
+        .check_data_center_id(&|dc| dc != 7)
+        .finalize();
+    assert!(matches!(rejected, Err(Error::CheckDataCenterIdFailed)));
+}
+
+#[cfg(not(feature = "ip-fallback"))]
+#[test]
+fn missing_node_ids_do_not_silently_default_to_zero() {
+    assert!(matches!(Snowflake::new(), Err(Error::MachineIdFailed(_))));
+    let incomplete = Builder::default().machine_id(&|| Ok(1)).finalize();
+    assert!(matches!(incomplete, Err(Error::DataCenterIdFailed(_))));
+}
+
+#[test]
 fn negative_clock_drift_limit_is_rejected_for_every_strategy() {
     for strategy in [
         ClockDriftStrategy::Wait,

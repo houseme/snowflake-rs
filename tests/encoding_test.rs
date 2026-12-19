@@ -9,7 +9,7 @@
 //! Encoding wire-format, input validation, and round-trip regression tests.
 
 use proptest::prelude::*;
-use snowflake_me::SnowflakeId;
+use snowflake_me::{DecomposedSnowflake, SnowflakeId};
 
 #[test]
 fn encodings_preserve_known_wire_values() {
@@ -46,6 +46,47 @@ fn encodings_preserve_known_wire_values() {
         assert_eq!(SnowflakeId::from_base32(base32).unwrap(), id);
         assert_eq!(SnowflakeId::from_base58(base58).unwrap(), id);
         assert_eq!(SnowflakeId::from_base64(base64).unwrap(), id);
+    }
+}
+
+#[test]
+fn decomposed_encodings_preserve_the_original_id() {
+    for raw in [0, 42, (1 << 53) + 1, i64::MAX as u64] {
+        let parts = DecomposedSnowflake::decompose(raw, 41, 12, 5, 5);
+        let id = SnowflakeId::new(raw);
+        assert_eq!(parts.to_id(), id);
+        assert_eq!(SnowflakeId::from(&parts), id);
+        assert_eq!(parts.elapsed_millis(), raw >> 22);
+        assert_eq!(parts.int64(), raw as i64);
+        assert_eq!(parts.int_bytes(), raw.to_be_bytes());
+        assert_eq!(parts.bytes(), raw.to_string().as_bytes());
+        assert_eq!(parts.string(), raw.to_string());
+        assert_eq!(parts.base2(), id.base2());
+        assert_eq!(parts.hex(), id.hex());
+        assert_eq!(parts.base32(), id.base32());
+        assert_eq!(parts.base36(), id.base36());
+        assert_eq!(parts.base58(), id.base58());
+        assert_eq!(parts.base64(), id.base64());
+    }
+    let parts = DecomposedSnowflake::decompose(42, 41, 12, 5, 5);
+    assert_eq!(
+        parts.to_string(),
+        "id=42, time=0, data_center=0, machine=0, seq=42"
+    );
+}
+
+#[test]
+fn decimal_and_hex_parsing_reject_invalid_and_out_of_range_ids() {
+    for input in [
+        "",
+        "0x",
+        "0X-",
+        "0xg",
+        "-1",
+        "18446744073709551616",
+        "0x10000000000000000",
+    ] {
+        assert!(input.parse::<SnowflakeId>().is_err(), "{input:?}");
     }
 }
 
@@ -128,6 +169,10 @@ proptest! {
     #[test]
     fn encodings_roundtrip_entire_u64_range(raw in any::<u64>()) {
         let id = SnowflakeId::new(raw);
+        prop_assert_eq!(id.hex(), format!("{raw:x}"));
+        prop_assert_eq!(id.base2(), format!("{raw:b}"));
+        prop_assert_eq!(id.string().parse::<SnowflakeId>().unwrap(), id);
+        prop_assert_eq!(format!("0x{raw:x}").parse::<SnowflakeId>().unwrap(), id);
         prop_assert_eq!(SnowflakeId::from_base32(&id.base32()).unwrap(), id);
         prop_assert_eq!(SnowflakeId::from_base58(&id.base58()).unwrap(), id);
         prop_assert_eq!(SnowflakeId::from_base64(&id.base64()).unwrap(), id);
@@ -161,6 +206,7 @@ mod serde_tests {
         }
         for raw in [0, (1 << 53) + 1, u64::MAX] {
             let id = SnowflakeIdString(SnowflakeId::new(raw));
+            assert_eq!(id.to_string(), raw.to_string());
             let json = serde_json::to_string(&id).unwrap();
             assert_eq!(json, format!("\"{raw}\""));
             assert_eq!(

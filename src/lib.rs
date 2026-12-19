@@ -66,7 +66,7 @@
 //!
 //! | Feature | Dependencies | Default | Description |
 //! |---------|-------------|---------|-------------|
-//! | `std` | jiff, thiserror/std | Yes | Standard library support (time via jiff) |
+//! | `std` | thiserror/std | Yes | System clock via `std::time::SystemTime` and optional wait timeouts |
 //! | `ip-fallback` | std, pnet_datalink | No | Auto-derive IDs from local IP address |
 //! | `serde` | serde | No | Serde serialization for `SnowflakeId` and `DecomposedSnowflake` |
 //! | `tracing` | std, tracing | No | Structured logging at key points |
@@ -94,10 +94,13 @@
 //! // Note: This requires the `ip-fallback` feature to auto-detect machine and data center IDs.
 //! # #[cfg(feature = "ip-fallback")]
 //! # {
-//! let sf = Snowflake::new().unwrap();
-//! let next_id = sf.next_id().unwrap();
-//! println!("Generated ID: {}", next_id);
+//! match Snowflake::new() {
+//!     Ok(sf) => println!("Generated ID: {}", sf.next_id()?),
+//!     Err(snowflake_me::Error::NoPrivateIP) => eprintln!("Configure explicit node IDs"),
+//!     Err(err) => return Err(err),
+//! }
 //! # }
+//! # Ok::<(), snowflake_me::Error>(())
 //! ```
 //!
 //! ## Recommended Usage for Production

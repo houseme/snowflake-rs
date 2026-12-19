@@ -3,7 +3,7 @@
 
 use loom::sync::Arc;
 use loom::sync::atomic::{AtomicUsize, Ordering};
-use snowflake_me::{Snowflake, SnowflakeId};
+use snowflake_me::{Error, Snowflake, SnowflakeId};
 
 fn generator(clock: impl Fn() -> i64 + Send + Sync + 'static) -> Snowflake {
     Snowflake::builder()
@@ -60,6 +60,37 @@ fn mixed_single_and_batch_fill_sequence_capacity() {
         let mut ids = second.join().unwrap();
         ids.push(first.join().unwrap());
         assert_unique(ids, 4);
+    });
+}
+
+#[test]
+fn competing_batches_preserve_the_last_partial_range() {
+    loom::model(|| {
+        let sf = Snowflake::builder()
+            .start_time(i64::MAX)
+            .clock_source(|| i64::MAX)
+            .machine_id(&|| Ok(0))
+            .data_center_id(&|| Ok(0))
+            .bit_len_time(51)
+            .bit_len_sequence(2)
+            .finalize()
+            .unwrap();
+        assert_eq!(sf.next_id().unwrap().as_u64(), 0);
+        let reserve = |generator: Snowflake| {
+            let mut ids = Vec::new();
+            match generator.next_ids_into(2, &mut ids) {
+                Ok(()) => assert_eq!(ids.len(), 2),
+                Err(Error::OverTimeLimit) => assert_eq!(ids.len(), 1),
+                Err(e) => panic!("unexpected reservation error: {e}"),
+            }
+            ids
+        };
+        let cloned = sf.clone();
+        let first = loom::thread::spawn(move || reserve(cloned));
+        let mut ids = reserve(sf);
+        ids.extend(first.join().unwrap());
+        ids.sort_unstable();
+        assert_eq!(ids, [1u64, 2, 3]);
     });
 }
 

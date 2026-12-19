@@ -83,6 +83,11 @@ impl<'a> Builder<'a> {
     /// call concurrently. This can provide a platform clock without `std` or a
     /// deterministic clock for testing. Backward changes are handled according
     /// to the configured [`ClockDriftStrategy`].
+    ///
+    /// Calls can sample the clock multiple times when waiting or retrying.
+    /// Concurrent reservations in the same millisecond can reuse a sample
+    /// within one call. The callback should return promptly because a wait
+    /// timeout cannot interrupt it.
     #[must_use]
     pub fn clock_source<F>(mut self, clock_source: F) -> Self
     where
@@ -305,11 +310,19 @@ impl<'a> Builder<'a> {
             return Err(Error::CheckDataCenterIdFailed);
         }
 
+        let sequence_mask = (1u64 << self.bit_len_sequence) - 1;
+        let node_bits = ((u64::from(data_center_id) << self.bit_len_machine_id)
+            | u64::from(machine_id))
+            << self.bit_len_sequence;
+        // A positive epoch can leave fewer milliseconds on the signed clock
+        // than fit in the wire format. Neither limit can be waited past.
+        let last_time = ((1u64 << self.bit_len_time) - 1).min(i64::MAX.abs_diff(start_time));
         let shared = Arc::new(SharedSnowflake {
             state: AtomicU64::new(u64::MAX),
             start_time,
-            machine_id,
-            data_center_id,
+            node_bits,
+            sequence_mask,
+            last_state: (last_time << self.bit_len_sequence) | sequence_mask,
             bit_len_time: self.bit_len_time,
             bit_len_sequence: self.bit_len_sequence,
             bit_len_data_center_id: self.bit_len_data_center_id,
@@ -337,60 +350,53 @@ impl<'a> Builder<'a> {
 /// Returns a tuple (data_center_id, machine_id).
 #[cfg(feature = "ip-fallback")]
 fn get_ids_from_ip() -> Option<(u16, u16)> {
-    if let Some(ipv4) = private_ipv4() {
-        let octets = ipv4.octets();
-        // IPv4: Use bytes 3 and 4
-        let data_center_id = u16::from(octets[2]);
-        let machine_id = u16::from(octets[3]);
-        return Some((data_center_id, machine_id));
+    let interfaces = pnet_datalink::interfaces();
+    ids_from_addresses(
+        interfaces
+            .iter()
+            .filter(|iface| iface.is_up() && !iface.is_loopback())
+            .flat_map(|iface| iface.ips.iter().map(|network| network.ip())),
+    )
+}
+
+#[cfg(feature = "ip-fallback")]
+fn ids_from_addresses(addresses: impl IntoIterator<Item = std::net::IpAddr>) -> Option<(u16, u16)> {
+    use std::net::IpAddr;
+
+    // Remember the first IPv6 candidate while looking for a preferred IPv4
+    // address. Both choices come from one snapshot of the interfaces.
+    let mut fallback = None;
+    for address in addresses {
+        match address {
+            IpAddr::V4(ip) if ip.is_private() => {
+                let [_, _, dc, machine] = ip.octets();
+                return Some((u16::from(dc), u16::from(machine)));
+            }
+            IpAddr::V6(ip)
+                if fallback.is_none() && (ip.is_unique_local() || ip.is_unicast_link_local()) =>
+            {
+                let segments = ip.segments();
+                fallback = Some((segments[6], segments[7]));
+            }
+            _ => {}
+        }
     }
-
-    if let Some(ipv6) = private_ipv6() {
-        let segments = ipv6.segments();
-        //IPv6: Use the last two 16-bit segments
-        let data_center_id = segments[6];
-        let machine_id = segments[7];
-        return Some((data_center_id, machine_id));
-    }
-
-    None
+    fallback
 }
 
-#[cfg(feature = "ip-fallback")]
-fn private_ipv4() -> Option<std::net::Ipv4Addr> {
-    pnet_datalink::interfaces()
-        .iter()
-        .filter(|iface| iface.is_up() && !iface.is_loopback() && !iface.ips.is_empty())
-        .flat_map(|iface| iface.ips.iter())
-        .find_map(|network| match network.ip() {
-            std::net::IpAddr::V4(ipv4) if is_private_ipv4(&ipv4) => Some(ipv4),
-            _ => None,
-        })
-}
-
-#[cfg(feature = "ip-fallback")]
-fn is_private_ipv4(ip: &std::net::Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    matches!(octets[0], 10)
-        || (octets[0] == 172 && (16..=31).contains(&octets[1]))
-        || (octets[0] == 192 && octets[1] == 168)
-}
-
-#[cfg(feature = "ip-fallback")]
-fn private_ipv6() -> Option<std::net::Ipv6Addr> {
-    pnet_datalink::interfaces()
-        .iter()
-        .filter(|iface| iface.is_up() && !iface.is_loopback() && !iface.ips.is_empty())
-        .flat_map(|iface| iface.ips.iter())
-        .find_map(|network| match network.ip() {
-            std::net::IpAddr::V6(ipv6) if is_private_ipv6(&ipv6) => Some(ipv6),
-            _ => None,
-        })
-}
-
-#[cfg(feature = "ip-fallback")]
-fn is_private_ipv6(ip: &std::net::Ipv6Addr) -> bool {
-    // fc00::/7 (Unique Local Address)
-    // fe80::/10 (Link-Local Address)
-    (ip.segments()[0] & 0xfe00) == 0xfc00 || (ip.segments()[0] & 0xffc0) == 0xfe80
+#[cfg(all(test, feature = "ip-fallback"))]
+#[test]
+fn node_selection_prefers_private_ipv4_then_first_local_ipv6() {
+    let select =
+        |addresses: &[&str]| ids_from_addresses(addresses.iter().map(|s| s.parse().unwrap()));
+    assert_eq!(select(&["2001:db8::1", "192.0.2.1", "172.32.0.1"]), None);
+    assert_eq!(
+        select(&["fd00::abcd:1234", "fe80::2:3"]),
+        Some((0xabcd, 0x1234))
+    );
+    assert_eq!(select(&["fe80::2:3"]), Some((2, 3)));
+    assert_eq!(
+        select(&["fe80::2:3", "172.16.4.5", "10.0.6.7"]),
+        Some((4, 5))
+    );
 }

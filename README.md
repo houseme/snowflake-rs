@@ -86,7 +86,7 @@ snowflake_me = { version = "2.2.0", features = ["full"] }
 
 | Feature | Default | Description |
 |---------|---------|-------------|
-| `std` | Yes | Standard library support (time via `jiff`). Disable for `no_std` environments. |
+| `std` | Yes | Uses `std::time::SystemTime` and supports wait timeouts. Disable for `no_std` environments. |
 | `ip-fallback` | No | Auto-detect `machine_id` and `data_center_id` from local network interfaces (IPv4/IPv6). Requires `std`. |
 | `serde` | No | Serde `Serialize`/`Deserialize` for `SnowflakeId` (u64) and `SnowflakeIdString` (string). |
 | `tracing` | No | Structured logging at key points. Requires `std`. |
@@ -158,6 +158,11 @@ ids.clear(); // Reuse the allocation for the next batch.
 sf.next_ids_into(100, &mut ids)?;
 # Ok::<(), snowflake_me::Error>(())
 ```
+
+For an externally supplied count, enforce an application limit and call
+`ids.try_reserve(count)` before `next_ids_into` to handle allocation failure
+before reserving any IDs. The [stress test](docs/BENCHMARKS.md#concurrent-stress-and-tail-latency)
+checks mixed calls for duplicates and reports single and batch latency separately.
 
 ### 4. Multi-threaded Usage
 
@@ -238,6 +243,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 # }
 ```
 
+For custom layouts, `nanos_time()` and `absolute_millis(start_time)` saturate at
+`i64::MAX` on overflow. For exact wide timestamps, calculate
+`i128::from(decomposed.time) * 1_000_000` in nanoseconds.
+
 ### 6. Clock Drift Protection
 
 If the system clock moves backward (e.g., due to NTP adjustments), the generator handles it based on the configured strategy. By default, it waits until the clock catches up, using a short spin followed by scheduler yields in `std` builds. A stopped clock can block indefinitely unless a wait timeout is configured.
@@ -271,6 +280,10 @@ Available strategies:
 `wait_timeout(Duration)` is available with `std` and bounds the waiting period within one generation call using a monotonic clock. It is separate from the allowed wall-clock rollback magnitude. Calls can return `Error::WaitTimeout`; timestamps before the epoch are reported as `Error::BeforeEpoch` when they cannot be handled by the configured strategy.
 
 For deterministic tests or a device clock, use `Builder::clock_source(F)` with a thread-safe closure returning Unix milliseconds. Clones share that clock; each independently built generator can use its own source. The default remains the system clock with `std`, or `set_time_source` without it.
+
+Once all sequences at the last representable millisecond have been issued,
+generation returns `Error::OverTimeLimit`. This applies to both the timestamp
+field limit and the signed clock limit, even if the clock later rolls back.
 
 ### 7. `no_std` Usage
 

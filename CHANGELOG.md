@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Return `OverTimeLimit` when the signed clock has no later millisecond and the final sequence is exhausted, including partial batches.
+- Saturate overflowing `nanos_time()` and `absolute_millis()` results at `i64::MAX` in both debug and release builds.
+
+### Changed
+
+- Precompute the node bits and reservation limits, fill batches from contiguous ID ranges, and reuse the sampled millisecond when competing reservations leave capacity in the same tick.
+- Read Unix milliseconds directly from `SystemTime` with `std`. IP fallback now chooses IPv4 or IPv6 from one interface snapshot.
+- Specialize the Base32 and Base58 decoders for their respective radices while retaining the wire alphabets and overflow checks.
+
+### Added
+
+- Add [concurrent batch benchmarks and a configurable stress test](docs/BENCHMARKS.md) with exact uniqueness checks and separate latency percentiles for single and batch calls.
+- Cover concurrent partial reservations with Loom and test mixed calls across custom bit layouts.
+
 ### Breaking Changes
 
 - The `metrics` feature now uses `metrics` 0.25. Applications must use a recorder or exporter built for `metrics` 0.25 to receive these metrics; a recorder registered with 0.24 is independent.

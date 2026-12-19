@@ -86,7 +86,7 @@ snowflake_me = { version = "2.2.0", features = ["full"] }
 
 | 特性 | 默认 | 描述 |
 |------|------|------|
-| `std` | 是 | 标准库支持（通过 `jiff` 获取时间）。在 `no_std` 环境下请禁用。 |
+| `std` | 是 | 使用 `std::time::SystemTime` 读取时间，支持设置等待超时。在 `no_std` 环境下请禁用。 |
 | `ip-fallback` | 否 | 从本地网络接口（IPv4/IPv6）自动检测 `machine_id` 和 `data_center_id`。需要 `std`。 |
 | `serde` | 否 | `SnowflakeId`（u64）和 `SnowflakeIdString`（字符串）的 Serde 序列化/反序列化支持。 |
 | `tracing` | 否 | 在关键路径输出结构化日志，需要 `std`。 |
@@ -158,6 +158,8 @@ ids.clear(); // 下一批继续复用内存。
 sf.next_ids_into(100, &mut ids)?;
 # Ok::<(), snowflake_me::Error>(())
 ```
+
+批量大小来自外部输入时，建议先设置业务上限，再调用 `ids.try_reserve(count)`。这样可在预留 ID 前处理内存分配失败。[并发压测](docs/BENCHMARKS.md#concurrent-stress-and-tail-latency)会检查混合调用产生的 ID 是否重复，并分别报告单发和批量请求的延迟。
 
 ### 4. 多线程用法
 
@@ -237,6 +239,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 # }
 ```
 
+使用自定义位宽时，如果换算结果超出 `i64` 范围，`nanos_time()` 和 `absolute_millis(start_time)` 返回 `i64::MAX`。需要精确的纳秒值时，可用 `i128::from(decomposed.time) * 1_000_000` 计算。
+
 ### 6. 时钟漂移保护
 
 如果系统时钟发生回退（例如 NTP 调整），生成器会根据配置的策略进行处理。默认等待直到时钟恢复；`std` 下短暂自旋后会让出线程。未配置等待超时时，停滞的时钟可能导致无限等待。
@@ -270,6 +274,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `std` 下可以用 `wait_timeout(Duration)`，通过单调时钟限制单次生成调用中的等待期间。等待期限与允许的墙上时钟回拨幅度是两个独立限制。超时返回 `Error::WaitTimeout`；无法按配置策略处理的 epoch 之前时间返回 `Error::BeforeEpoch`。
 
 确定性测试或设备时钟可以通过 `Builder::clock_source(F)` 注入返回 Unix 毫秒数的线程安全闭包。克隆共享该时钟，独立构造的生成器可使用不同时间源。默认仍使用系统时钟（`std`）或 `set_time_source`（无 `std`）。
+
+当时间字段或有符号毫秒时钟达到上限，且该毫秒的所有序列已用完时，生成器会返回 `Error::OverTimeLimit`。此后即使时钟回拨，也不会等待或重新发放这些 ID。
 
 ### 7. `no_std` 用法
 

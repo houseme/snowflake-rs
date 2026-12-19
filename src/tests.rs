@@ -15,19 +15,13 @@ use std::{println, vec};
 
 #[cfg(feature = "std")]
 use crate::ClockDriftStrategy;
-#[cfg(any(feature = "std", feature = "serde"))]
 use crate::snowflake::Snowflake;
 use crate::{SnowflakeId, error::*};
+use std::sync::{Arc, atomic::Ordering};
+#[cfg(feature = "std")]
 use std::thread;
 #[cfg(feature = "std")]
-use std::time::Duration;
-#[cfg(feature = "std")]
-use std::{
-    collections::HashSet,
-    sync::{Mutex, atomic::Ordering},
-};
-#[cfg(feature = "std")]
-use std::{sync::Arc, time::Instant};
+use std::{collections::HashSet, sync::Mutex};
 #[cfg(feature = "std")]
 use thiserror::Error;
 
@@ -42,105 +36,33 @@ fn test_next_id() -> Result<(), BoxDynError> {
     Ok(())
 }
 
-#[cfg(feature = "std")]
 #[test]
-fn test_once() -> Result<(), BoxDynError> {
-    let start_instant = Instant::now();
-    let now = crate::time::current_millis();
-    let expected_machine_id = 10u64;
-    let expected_data_center_id = 5u64;
+fn clock_ticks_reset_sequence_and_preserve_node_bits() -> Result<(), BoxDynError> {
+    use std::sync::atomic::AtomicI64;
 
+    let now = Arc::new(AtomicI64::new(1_000));
+    let clock = now.clone();
     let sf = Snowflake::builder()
-        .start_time(now)
-        .machine_id(&|| Ok(expected_machine_id as u16))
-        .data_center_id(&|| Ok(expected_data_center_id as u16))
-        .finalize()?;
-
-    let sleep_duration_ms = 500;
-    thread::sleep(Duration::from_millis(sleep_duration_ms));
-
-    let id = sf.next_id()?;
-    let elapsed_ms = start_instant.elapsed().as_millis() as i64;
-    let parts = sf.decompose(id);
-
-    let actual_time = parts.time;
-    // parts.time is the milliseconds elapsed since start_time, captured right
-    // before the sleep above. We compare it against an independent monotonic
-    // measurement rather than the raw sleep duration: thread::sleep only
-    // guarantees sleeping *at least* the requested duration, and the test
-    // runner / OS scheduler (notably on macOS) can add noticeable overhead.
-    let diff = actual_time as i64 - elapsed_ms;
-    assert!(
-        diff.abs() <= 100,
-        "unexpected time difference: actual={}ms, elapsed={}ms",
-        actual_time,
-        elapsed_ms
-    );
-
-    assert_eq!(
-        parts.machine_id, expected_machine_id,
-        "Unexpected machine id"
-    );
-    assert_eq!(
-        parts.data_center_id, expected_data_center_id,
-        "Unexpected data center id"
-    );
-
-    Ok(())
-}
-
-#[cfg(feature = "std")]
-#[test]
-fn test_run_for_1s() -> Result<(), BoxDynError> {
-    let now = crate::time::current_millis();
-    let start_time = now;
-    let expected_machine_id = 15u64;
-
-    let sf = Snowflake::builder()
-        .start_time(now)
-        .machine_id(&|| Ok(expected_machine_id as u16))
-        .data_center_id(&|| Ok(1))
+        .start_time(1_000)
+        .clock_source(move || clock.load(Ordering::Relaxed))
+        .machine_id(&|| Ok(15))
+        .data_center_id(&|| Ok(5))
         .finalize()?;
 
     let mut last_id = SnowflakeId::new(0);
-    let mut max_sequence: u64 = 0;
-
-    let initial = crate::time::current_millis();
-    let mut current = initial;
-    while current - initial < 1000 {
-        current = crate::time::current_millis();
-
-        let id = sf.next_id()?;
-        let parts = sf.decompose(id);
-
-        assert!(
-            id > last_id,
-            "duplicated id (id: {}, last_id: {})",
-            id,
-            last_id
-        );
-        last_id = id;
-
-        let actual_time = parts.time;
-        let expected_time_range = current - start_time;
-        assert!(
-            (actual_time as i64 - expected_time_range).abs() <= 50,
-            "unexpected time difference: actual={}, expected_range={}",
-            actual_time,
-            expected_time_range
-        );
-
-        if max_sequence < parts.sequence {
-            max_sequence = parts.sequence;
+    for elapsed in 0..1_000 {
+        now.store(1_000 + elapsed, Ordering::Relaxed);
+        for sequence in 0..3 {
+            let id = sf.next_id()?;
+            assert!(id > last_id);
+            last_id = id;
+            let parts = sf.decompose(id);
+            assert_eq!(parts.time, elapsed as u64);
+            assert_eq!(parts.absolute_millis(1_000), 1_000 + elapsed);
+            assert_eq!(parts.sequence, sequence);
+            assert_eq!((parts.machine_id, parts.data_center_id), (15, 5));
         }
-
-        assert_eq!(
-            parts.machine_id, expected_machine_id,
-            "unexpected machine id: {}",
-            parts.machine_id
-        );
     }
-
     Ok(())
 }
 
@@ -212,9 +134,11 @@ pub enum TestError {
 #[cfg(feature = "std")]
 #[test]
 fn test_builder_errors() {
-    let start_time = crate::time::current_millis() + 1_000;
     assert!(matches!(
-        Snowflake::builder().start_time(start_time).finalize(),
+        Snowflake::builder()
+            .start_time(1_001)
+            .clock_source(|| 1_000)
+            .finalize(),
         Err(Error::StartTimeAheadOfCurrentTime(_))
     ));
 
@@ -235,14 +159,10 @@ fn test_builder_errors() {
 }
 
 #[test]
-fn test_error_send_sync() {
-    // This test ensures the Error type is Send + Sync
-    let err = Error::CheckMachineIdFailed;
-    thread::spawn(move || {
-        let _ = err;
-    })
-    .join()
-    .unwrap();
+fn generator_and_error_are_send_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Error>();
+    assert_send_sync::<Snowflake>();
 }
 
 #[cfg(feature = "std")]
@@ -325,6 +245,8 @@ fn test_snowflake_id_partial_eq_u64() {
     let id = SnowflakeId::new(100);
     assert_eq!(id, 100u64);
     assert_ne!(id, 200u64);
+    assert_eq!(id.as_ref(), &100u64);
+    assert!(id < 200u64);
 }
 
 #[test]
@@ -677,88 +599,25 @@ fn test_cache_line_alignment() {
     );
 }
 
-// --- Performance Benchmarks ---
-// These tests are ignored by default. Run with `cargo test -- --ignored`.
-
-#[cfg(feature = "std")]
+#[cfg(not(feature = "std"))]
 #[test]
-#[ignore = "benchmark, run with `cargo test -- --ignored`"]
-fn bench_single_thread_performance() -> Result<(), BoxDynError> {
-    let sf = Snowflake::default();
-    let iterations = 1_000_000;
-
-    let start = Instant::now();
-    for _ in 0..iterations {
-        // Using black_box would be better with a real bench harness,
-        // but for a simple test, this is okay.
-        let _ = sf.next_id()?;
+fn global_clock_advances_independently_of_injected_clocks() {
+    let builder = || {
+        Snowflake::builder()
+            .start_time(0)
+            .machine_id(&|| Ok(0))
+            .data_center_id(&|| Ok(0))
+    };
+    let global = builder().finalize().unwrap();
+    let local = builder().clock_source(|| 42).finalize().unwrap();
+    for time in [100, 101] {
+        crate::set_time_source(time);
+        assert_eq!(
+            global.decompose(global.next_id().unwrap()).time,
+            time as u64
+        );
+        assert_eq!(local.decompose(local.next_id().unwrap()).time, 42);
     }
-    let duration = start.elapsed();
-    let rate = iterations as f64 / duration.as_secs_f64();
-
-    println!("\n--- Single-Thread Benchmark ---");
-    println!(
-        "Generated {} IDs in {:?}. Rate: {:.2} IDs/sec",
-        iterations, duration, rate
-    );
-    println!("-----------------------------\n");
-
-    Ok(())
-}
-
-#[cfg(feature = "std")]
-#[test]
-#[ignore = "benchmark, run with `cargo test -- --ignored`"]
-fn bench_multi_thread_throughput() -> Result<(), BoxDynError> {
-    let sf = Arc::new(Snowflake::default());
-    let num_threads = num_cpus::get().max(2); // Use available cores, at least 2
-    let ids_per_thread = 1_000_000 / num_threads;
-    let total_ids = num_threads * ids_per_thread;
-
-    let start = Instant::now();
-    let mut handles = vec![];
-
-    for _ in 0..num_threads {
-        let sf_clone = Arc::clone(&sf);
-        handles.push(thread::spawn(move || {
-            for _ in 0..ids_per_thread {
-                let _ = sf_clone.next_id().unwrap();
-            }
-        }));
-    }
-
-    for handle in handles {
-        handle.join().unwrap();
-    }
-
-    let duration = start.elapsed();
-    let rate = total_ids as f64 / duration.as_secs_f64();
-
-    println!("\n--- Multi-Thread Benchmark ---");
-    println!("Threads: {}", num_threads);
-    println!(
-        "Generated {} IDs in {:?}. Throughput: {:.2} IDs/sec",
-        total_ids, duration, rate
-    );
-    println!("----------------------------\n");
-
-    Ok(())
-}
-
-// --- no_std verification ---
-//
-// The crate must compile with `--no-default-features` (verified by CI).
-// `cargo test` itself requires std, so these tests exercise the shared code paths
-// that work in both std and no_std modes.
-
-#[cfg(feature = "std")]
-#[test]
-fn test_time_source_abstraction() {
-    // Verify that the time module's current_millis works (std path)
-    let t1 = crate::time::current_millis();
-    std::thread::sleep(Duration::from_millis(10));
-    let t2 = crate::time::current_millis();
-    assert!(t2 >= t1, "time should not go backward");
 }
 
 #[test]

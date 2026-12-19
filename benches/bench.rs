@@ -14,10 +14,10 @@ use criterion::{
 };
 use snowflake_me::{Error, Snowflake, SnowflakeId};
 use std::hint::black_box;
-use std::sync::{Arc, Barrier, mpsc};
+use std::sync::mpsc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-const IDS_PER_WORKER: u64 = 1_000;
+const IDS_PER_WORKER: usize = 1_000;
 const ENCODING_VALUES: [u64; 8] = [
     0,
     31,
@@ -77,57 +77,112 @@ fn bench_next_id(c: &mut Criterion) {
         });
         group.finish();
     }
+
+    // A constant callback isolates reservations from the system clock.
+    let sf = Snowflake::builder()
+        .machine_id(&|| Ok(1))
+        .data_center_id(&|| Ok(1))
+        .start_time(0)
+        .clock_source(|| 0)
+        .bit_len_sequence(53)
+        .bit_len_time(0)
+        .finalize()
+        .unwrap();
+    c.bench_function("next_id/fixed_clock/single", |b| {
+        b.iter(|| black_box(sf.next_id().unwrap()))
+    });
+    #[cfg(feature = "std")]
+    bench_stalled_clock(c);
+}
+
+#[cfg(feature = "std")]
+fn bench_stalled_clock(c: &mut Criterion) {
+    let sf = Snowflake::builder()
+        .machine_id(&|| Ok(1))
+        .data_center_id(&|| Ok(1))
+        .start_time(0)
+        .clock_source(|| 0)
+        .wait_timeout(std::time::Duration::ZERO)
+        .finalize()
+        .unwrap();
+    sf.next_ids(4096).unwrap();
+    c.bench_function("stalled_clock/zero_timeout", |b| {
+        b.iter(|| assert!(matches!(black_box(sf.next_id()), Err(Error::WaitTimeout))))
+    });
+}
+
+fn run_worker(
+    sf: &Snowflake,
+    ids: &mut Vec<SnowflakeId>,
+    batch: usize,
+    iterations: u64,
+) -> Result<u64, Error> {
+    let mut checksum = 0;
+    for _ in 0..iterations {
+        if batch == 1 {
+            for _ in 0..IDS_PER_WORKER {
+                checksum ^= black_box(sf.next_id()?).as_u64();
+            }
+        } else {
+            for _ in 0..IDS_PER_WORKER / batch {
+                ids.clear();
+                sf.next_ids_into(batch, ids)?;
+                checksum ^= black_box(ids.as_slice())[batch - 1].as_u64();
+            }
+        }
+    }
+    Ok(checksum)
 }
 
 fn bench_concurrent(c: &mut Criterion) {
-    for (name, high_capacity) in [("default_capacity", false), ("high_capacity", true)] {
-        let mut group = c.benchmark_group(format!("concurrent/{name}"));
+    for (name, high_capacity, batch) in [
+        ("concurrent/default_capacity", false, 1),
+        ("concurrent/high_capacity", true, 1),
+        ("concurrent_batch/default_capacity", false, 100),
+        ("concurrent_batch/high_capacity", true, 100),
+    ] {
+        assert_eq!(IDS_PER_WORKER % batch, 0);
+        let mut group = c.benchmark_group(name);
         for num_threads in [1_usize, 2, 4, 8, 16] {
-            group.throughput(Throughput::Elements(num_threads as u64 * IDS_PER_WORKER));
+            group.throughput(Throughput::Elements((num_threads * IDS_PER_WORKER) as u64));
             group.bench_with_input(
                 BenchmarkId::from_parameter(num_threads),
                 &num_threads,
                 |b, &num_threads| {
                     let sf = generator(high_capacity);
-                    let ready = Arc::new(Barrier::new(num_threads + 1));
-                    let (results_tx, results_rx) = mpsc::channel();
                     std::thread::scope(|scope| {
-                        let mut commands = Vec::with_capacity(num_threads);
+                        let mut workers = Vec::with_capacity(num_threads);
                         for _ in 0..num_threads {
                             let (command_tx, command_rx) = mpsc::channel::<u64>();
-                            commands.push(command_tx);
+                            // A private reply channel disconnects on panic even
+                            // when the other workers are still accepting work.
+                            let (results_tx, results_rx) = mpsc::channel();
+                            workers.push((command_tx, results_rx));
                             let sf = sf.clone();
-                            let ready = Arc::clone(&ready);
-                            let results_tx = results_tx.clone();
                             scope.spawn(move || {
-                                ready.wait();
+                                let mut ids = Vec::with_capacity(batch);
                                 while let Ok(iterations) = command_rx.recv() {
-                                    let result = (|| -> Result<u64, Error> {
-                                        let mut checksum = 0;
-                                        for _ in 0..iterations {
-                                            for _ in 0..IDS_PER_WORKER {
-                                                checksum ^= black_box(sf.next_id()?).as_u64();
-                                            }
-                                        }
-                                        Ok(checksum)
-                                    })();
+                                    let result = run_worker(&sf, &mut ids, batch, iterations);
                                     if results_tx.send(result).is_err() {
                                         break;
                                     }
                                 }
                             });
                         }
-                        drop(results_tx);
-                        ready.wait();
+                        // A zero-work round ensures every worker is ready.
+                        for (tx, rx) in &workers {
+                            tx.send(0).unwrap();
+                            rx.recv().unwrap().unwrap();
+                        }
                         // Thread creation and teardown are outside measurement.
                         // Each sample includes one dispatch and completion per
                         // worker; work scales with Criterion's iteration count.
                         b.iter_custom(|iterations| {
                             let start = Instant::now();
-                            for command in &commands {
+                            for (command, _) in &workers {
                                 command.send(iterations).expect("worker must be running");
                             }
-                            for _ in 0..num_threads {
+                            for (_, results_rx) in &workers {
                                 black_box(
                                     results_rx
                                         .recv()
@@ -139,7 +194,7 @@ fn bench_concurrent(c: &mut Criterion) {
                         });
                         // Disconnect workers before the scoped join, including
                         // when unwinding from a failed sample.
-                        drop(commands);
+                        drop(workers);
                     });
                 },
             );
@@ -216,6 +271,9 @@ fn bench_decompose(c: &mut Criterion) {
     let id = sf.next_id().expect("ID generation must succeed");
     c.bench_function("decompose", |b| {
         b.iter(|| black_box(sf.decompose(black_box(id))))
+    });
+    c.bench_function("compose", |b| {
+        b.iter(|| black_box(sf.compose(black_box(123), 1, 1, 42).unwrap()))
     });
 }
 
