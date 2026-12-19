@@ -112,8 +112,34 @@ impl Snowflake {
     /// configured strategy. With `std`, a configured wait timeout returns
     /// `Error::WaitTimeout` if the clock does not recover within the budget.
     pub fn next_id(&self) -> Result<SnowflakeId, Error> {
-        let reservation = self.reserve(1, &mut WaitBudget::default())?;
-        Ok(SnowflakeId::new(reservation.first_id))
+        let mut state = self.0.state.load(Ordering::Relaxed);
+        let mask = self.0.sequence_mask;
+        let tick_end = state | mask;
+        let mut sample = None;
+
+        // This guard also excludes the uninitialized sentinel, the terminal
+        // state and layouts without sequence bits.
+        if state < tick_end {
+            let timestamp = self.timestamp();
+            let time = state >> self.0.bit_len_sequence;
+            // The builder limits published times to the signed clock range.
+            if timestamp == self.0.start_time + time as i64 {
+                // Published states only advance, so a failed CAS below the
+                // same upper bound still belongs to the sampled millisecond.
+                while state < tick_end {
+                    let next = state + 1;
+                    match self.cas(state, next) {
+                        Ok(_) => return Ok(self.reservation(time, next & mask, 1).first_id),
+                        Err(actual) => state = actual,
+                    }
+                }
+            } else {
+                // Do not skip a rollback or a new tick by sampling twice.
+                sample = Some(timestamp);
+            }
+        }
+        let reservation = self.reserve(1, &mut WaitBudget::default(), state, sample)?;
+        Ok(reservation.first_id)
     }
 
     /// Generate multiple unique IDs in a single call.
@@ -180,22 +206,34 @@ impl Snowflake {
         let mut remaining = count;
         let mut wait = WaitBudget::default();
         while remaining != 0 {
-            let reservation = self.reserve(remaining, &mut wait)?;
+            let state = self.0.state.load(Ordering::Relaxed);
+            let reservation = self.reserve(remaining, &mut wait, state, None)?;
             // One reservation never crosses a sequence boundary. Its IDs are
             // consecutive and the exclusive end fits because bit 63 is clear.
-            let end = reservation.first_id + reservation.count;
-            output.extend((reservation.first_id..end).map(SnowflakeId::new));
+            let start = reservation.first_id.as_u64();
+            output.extend((start..start + reservation.count).map(SnowflakeId::new));
             remaining -= reservation.count as usize;
         }
         Ok(())
     }
 
-    /// Shared reservation path keeps clock checks and observability identical
-    /// for single IDs, allocating batches, and reusable buffers.
-    fn reserve(&self, count: usize, wait: &mut WaitBudget) -> Result<Reservation, Error> {
+    fn timestamp(&self) -> i64 {
+        self.0
+            .clock_source
+            .as_ref()
+            .map_or_else(time::current_millis, |clock| clock())
+    }
+
+    /// Handle batch ranges, clock transitions, exhaustion and drift.
+    fn reserve(
+        &self,
+        count: usize,
+        wait: &mut WaitBudget,
+        mut current_state: u64,
+        mut sample: Option<i64>,
+    ) -> Result<Reservation, Error> {
         let sequence_mask = self.0.sequence_mask;
         let time_max = self.0.last_state >> self.0.bit_len_sequence;
-        let mut current_state = self.0.state.load(Ordering::Relaxed);
         let mut observed_drift = false;
         let mut observed_exhaustion = false;
 
@@ -217,11 +255,7 @@ impl Snowflake {
                 metrics::counter!("snowflake_sequence_exhaustion_total").increment(1);
                 return Err(Error::OverTimeLimit);
             }
-            let timestamp = self
-                .0
-                .clock_source
-                .as_ref()
-                .map_or_else(time::current_millis, |clock| clock());
+            let timestamp = sample.take().unwrap_or_else(|| self.timestamp());
             let elapsed = i128::from(timestamp) - i128::from(self.0.start_time);
             if elapsed > i128::from(time_max) {
                 return Err(Error::OverTimeLimit);
@@ -311,28 +345,34 @@ impl Snowflake {
                 wait.check_timeout(&self.0)?;
                 first_sequence = (actual & sequence_mask) + 1;
             };
-            #[cfg(feature = "metrics")]
-            {
-                metrics::counter!("snowflake_ids_generated_total").increment(reserved);
-                let utilization = if sequence_mask == 0 {
-                    1.0
-                } else {
-                    (first_sequence + reserved - 1) as f64 / sequence_mask as f64
-                };
-                metrics::gauge!("snowflake_sequence_utilization").set(utilization);
-            }
-            #[cfg(feature = "tracing")]
-            tracing::trace!(
-                time = next_time,
-                count = reserved,
-                "snowflake ids generated"
-            );
-            let first_id =
-                (next_time << (63 - self.0.bit_len_time)) | self.0.node_bits | first_sequence;
-            return Ok(Reservation {
-                first_id,
-                count: reserved,
-            });
+            return Ok(self.reservation(next_time, first_sequence, reserved));
+        }
+    }
+
+    /// Assemble and report a successfully committed range exactly once.
+    fn reservation(&self, next_time: u64, first_sequence: u64, reserved: u64) -> Reservation {
+        #[cfg(feature = "metrics")]
+        {
+            let sequence_mask = self.0.sequence_mask;
+            metrics::counter!("snowflake_ids_generated_total").increment(reserved);
+            let utilization = if sequence_mask == 0 {
+                1.0
+            } else {
+                (first_sequence + reserved - 1) as f64 / sequence_mask as f64
+            };
+            metrics::gauge!("snowflake_sequence_utilization").set(utilization);
+        }
+        #[cfg(feature = "tracing")]
+        tracing::trace!(
+            time = next_time,
+            count = reserved,
+            "snowflake ids generated"
+        );
+        let first_id =
+            (next_time << (63 - self.0.bit_len_time)) | self.0.node_bits | first_sequence;
+        Reservation {
+            first_id: SnowflakeId::new(first_id),
+            count: reserved,
         }
     }
 
@@ -419,7 +459,7 @@ impl Clone for Snowflake {
 const NANOS_PER_MILLI: u64 = 1_000_000;
 
 struct Reservation {
-    first_id: u64,
+    first_id: SnowflakeId,
     count: u64,
 }
 

@@ -38,6 +38,31 @@ fn concurrent_single_ids_share_atomic_state() {
 }
 
 #[test]
+fn two_singles_racing_for_the_final_sequence_have_one_winner() {
+    loom::model(|| {
+        let sf = Snowflake::builder()
+            .start_time(i64::MAX)
+            .clock_source(|| i64::MAX)
+            .machine_id(&|| Ok(1))
+            .data_center_id(&|| Ok(2))
+            .bit_len_time(52)
+            .bit_len_sequence(1)
+            .finalize()
+            .unwrap();
+        let first = sf.next_id().unwrap();
+        let clone = sf.clone();
+        let other = loom::thread::spawn(move || clone.next_id());
+        let result = sf.next_id();
+        let last = match (result, other.join().unwrap()) {
+            (Ok(id), Err(Error::OverTimeLimit)) | (Err(Error::OverTimeLimit), Ok(id)) => id,
+            outcomes => panic!("expected one final reservation, got {outcomes:?}"),
+        };
+        assert_eq!(last.as_u64(), first.as_u64() + 1);
+        assert!(matches!(sf.next_id(), Err(Error::OverTimeLimit)));
+    });
+}
+
+#[test]
 fn concurrent_batches_reserve_disjoint_ranges() {
     loom::model(|| {
         let sf = generator(|| 1);

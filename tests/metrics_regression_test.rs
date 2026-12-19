@@ -131,13 +131,15 @@ fn timed_out_batches_count_only_the_successful_prefix() {
             .wait_timeout(std::time::Duration::ZERO)
             .finalize()
             .unwrap();
+        // Initialization and the same-tick single each contribute one ID.
+        sf.next_id().unwrap();
         sf.next_id().unwrap();
         let mut ids = Vec::new();
         assert!(matches!(
             sf.next_ids_into(4, &mut ids),
             Err(snowflake_me::Error::WaitTimeout)
         ));
-        assert_eq!(ids.len(), 3);
+        assert_eq!(ids.len(), 2);
     });
     let values = counters(&snapshotter);
     assert_eq!(values["snowflake_ids_generated_total"], 4);

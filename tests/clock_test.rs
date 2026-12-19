@@ -30,6 +30,57 @@ fn last_timestamp_survives_rollback_past_epoch_for_single_and_batch() {
 }
 
 #[test]
+fn single_reservation_preserves_a_one_read_rollback() {
+    let clock = Arc::new(AtomicI64::new(1_010));
+    let read = clock.clone();
+    let sf = Snowflake::builder()
+        .machine_id(&|| Ok(1))
+        .data_center_id(&|| Ok(2))
+        .start_time(1_000)
+        .clock_source(move || read.swap(1_010, Ordering::Relaxed))
+        .clock_drift_strategy(ClockDriftStrategy::Error)
+        .finalize()
+        .unwrap();
+    let first = sf.next_id().unwrap();
+    clock.store(1_009, Ordering::Relaxed);
+    assert!(matches!(
+        sf.next_id(),
+        Err(Error::ClockDrift {
+            last_time: 10,
+            current_time: 9
+        })
+    ));
+    assert_eq!(sf.next_id().unwrap().as_u64(), first.as_u64() + 1);
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn a_single_cannot_carry_into_node_bits_when_the_tick_is_full() {
+    let clock = Arc::new(AtomicI64::new(1_000));
+    let read = clock.clone();
+    let sf = Snowflake::builder()
+        .machine_id(&|| Ok(31))
+        .data_center_id(&|| Ok(31))
+        .bit_len_time(52)
+        .bit_len_sequence(1)
+        .start_time(1_000)
+        .clock_source(move || read.load(Ordering::Relaxed))
+        .wait_timeout(std::time::Duration::ZERO)
+        .finalize()
+        .unwrap();
+    for tick in 0..2 {
+        clock.store(1_000 + tick, Ordering::Relaxed);
+        for sequence in 0..2 {
+            assert_eq!(
+                sf.next_id().unwrap(),
+                sf.compose(tick as u64, 31, 31, sequence).unwrap()
+            );
+        }
+        assert!(matches!(sf.next_id(), Err(Error::WaitTimeout)));
+    }
+}
+
+#[test]
 fn error_strategy_reports_signed_timestamp_before_epoch() {
     let clock = Arc::new(AtomicI64::new(1_010));
     let sf = generator(clock.clone(), ClockDriftStrategy::Error);

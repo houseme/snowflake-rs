@@ -149,9 +149,9 @@ fn a_competing_tick_requires_a_fresh_clock_read_before_retrying() {
             let sampled = clock.load(Ordering::Relaxed);
             let other = pending.lock().unwrap().take();
             if let Some(other) = other {
-                clock.store(101, Ordering::Relaxed);
+                clock.store(sampled + 1, Ordering::Relaxed);
                 let id = other.next_id().unwrap();
-                assert_eq!(other.decompose(id).time, 101);
+                assert_eq!(other.decompose(id).time, (sampled + 1) as u64);
                 clock.store(99, Ordering::Relaxed);
             }
             sampled
@@ -174,4 +174,14 @@ fn a_competing_tick_requires_a_fresh_clock_read_before_retrying() {
     assert!(ids.is_empty());
     now.store(101, Ordering::Relaxed);
     assert_eq!(sf.next_id().unwrap(), sf.compose(101, 2, 1, 1).unwrap());
+    *competitor.lock().unwrap() = Some(sf.clone());
+    assert!(matches!(
+        sf.next_id(),
+        Err(Error::ClockDrift {
+            last_time: 102,
+            current_time: 99
+        })
+    ));
+    now.store(102, Ordering::Relaxed);
+    assert_eq!(sf.next_ids(1).unwrap(), [sf.compose(102, 2, 1, 1).unwrap()]);
 }
