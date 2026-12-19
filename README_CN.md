@@ -59,27 +59,27 @@ ID 分配采用 **无锁 CAS 循环**。序列耗尽或时钟回退时，调用�
 
 ### 1. 添加依赖
 
-库支持 Rust 1.88 及以上版本；开发测试和基准使用当前 stable 工具链。`main` 源码可能包含尚未发布的 API，详见 [CHANGELOG.md](CHANGELOG.md)。
+项目不声明最低支持的 Rust 版本；开发测试和基准使用当前 stable 工具链。`main` 源码可能包含尚未发布的 API，详见 [CHANGELOG.md](CHANGELOG.md)。
 
 将此库添加到您的 `Cargo.toml` 文件中：
 
 ```toml
 [dependencies]
-snowflake_me = "2.2.0"
+snowflake_me = "2.3.0"
 ```
 
 启用 IP 地址自动回退功能：
 
 ```toml
 [dependencies]
-snowflake_me = { version = "2.2.0", features = ["ip-fallback"] }
+snowflake_me = { version = "2.3.0", features = ["ip-fallback"] }
 ```
 
 一次性启用所有可选特性：
 
 ```toml
 [dependencies]
-snowflake_me = { version = "2.2.0", features = ["full"] }
+snowflake_me = { version = "2.3.0", features = ["full"] }
 ```
 
 ### 特性标志
@@ -94,7 +94,7 @@ snowflake_me = { version = "2.2.0", features = ["full"] }
 | `use-strong-cas` | 否 | 使用 `compare_exchange` 替代 `compare_exchange_weak`。消除伪 CAS 失败；性能取决于硬件和负载。 |
 | `full` | 否 | 启用 `std`、`serde`、`tracing`、`metrics`、`ip-fallback`，保留 weak CAS。 |
 
-当前 `main` 的 `metrics` 特性使用 `metrics` 0.25。请使用基于 0.25 的 recorder 或 exporter；通过 0.24 注册的 recorder 无法接收这些指标。
+启用 `metrics` 或 `full` 时，请使用基于 `metrics` 0.25 的 recorder 或 exporter。
 
 ### 2. 基本用法
 
@@ -283,7 +283,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ```toml
 [dependencies]
-snowflake_me = { version = "2.2.0", default-features = false }
+snowflake_me = { version = "2.3.0", default-features = false }
 ```
 
 ```rust,ignore
@@ -301,6 +301,12 @@ let sf = Snowflake::builder()
 
 let id = sf.next_id().unwrap();
 ```
+
+## 升级到 2.3.0
+
+ID 位布局和编码字母表保持不变。默认特性无需迁移。如果启用了 `metrics` 或 `full`，请把 recorder 或 exporter 从 `metrics` 0.24 升级到 0.25，以继续接收 Snowflake 指标。
+
+同一毫秒内还有可用序列时，`next_id()` 直接通过原子操作预留一个序列。时钟上限及宽时间字段换算的变更见 [2.3.0 更新日志](CHANGELOG.md#230---2026-12-20)。
 
 ## 升级到 2.2.0
 

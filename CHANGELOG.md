@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-20
+
 ### Fixed
 
 - Return `OverTimeLimit` when the signed clock has no later millisecond and the final sequence is exhausted, including partial batches.
@@ -14,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Stop validating a fixed minimum Rust version in CI; development continues to track current Rust toolchains.
+- Use a direct atomic increment with compare-and-swap for `next_id()` when the clock stays in the same millisecond and sequences remain. Clock changes, exhaustion and rollback still use the shared reservation logic.
 - Precompute the node bits and reservation limits, fill batches from contiguous ID ranges, and reuse the sampled millisecond when competing reservations leave capacity in the same tick.
 - Read Unix milliseconds directly from `SystemTime` with `std`. IP fallback now chooses IPv4 or IPv6 from one interface snapshot.
 - Specialize the Base32 and Base58 decoders for their respective radices while retaining the wire alphabets and overflow checks.
@@ -21,11 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Add [concurrent batch benchmarks and a configurable stress test](docs/BENCHMARKS.md) with exact uniqueness checks and separate latency percentiles for single and batch calls.
-- Cover concurrent partial reservations with Loom and test mixed calls across custom bit layouts.
+- Cover partial batches and races for the final sequence with Loom. Test transient clock rollbacks, sequence exhaustion and mixed calls across custom bit layouts.
 
 ### Breaking Changes
 
-- The `metrics` feature now uses `metrics` 0.25. Applications must use a recorder or exporter built for `metrics` 0.25 to receive these metrics; a recorder registered with 0.24 is independent.
+- The `metrics` and `full` features now use `metrics` 0.25. Applications using a 0.24 recorder or exporter must upgrade it to receive Snowflake metrics.
 
 ## [2.2.0] - 2026-10-02
 
@@ -324,7 +328,8 @@ See `docs/chrono-to-jiff-migration.md` for the full feasibility analysis and rat
 
 This is the initial version.
 
-[Unreleased]: https://github.com/houseme/snowflake-rs/compare/2.2.0...HEAD
+[Unreleased]: https://github.com/houseme/snowflake-rs/compare/2.3.0...HEAD
+[2.3.0]: https://github.com/houseme/snowflake-rs/releases/tag/2.3.0
 [2.2.0]: https://github.com/houseme/snowflake-rs/releases/tag/2.2.0
 [2.1.1]: https://github.com/houseme/snowflake-rs/releases/tag/2.1.1
 [2.1.0]: https://github.com/houseme/snowflake-rs/releases/tag/2.1.0

@@ -59,27 +59,27 @@ The default 12-bit sequence permits 4096 IDs per millisecond, approximately 4.09
 
 ### 1. Add Dependency
 
-The library supports Rust 1.88 and newer. Development tests and benchmarks use the current stable toolchain. Source on `main` may include unreleased APIs; see [CHANGELOG.md](CHANGELOG.md).
+The project does not declare a minimum supported Rust version. Development tests and benchmarks use the current stable toolchain. Source on `main` may include unreleased APIs; see [CHANGELOG.md](CHANGELOG.md).
 
 Add this library to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-snowflake_me = "2.2.0"
+snowflake_me = "2.3.0"
 ```
 
 To enable the IP address fallback feature:
 
 ```toml
 [dependencies]
-snowflake_me = { version = "2.2.0", features = ["ip-fallback"] }
+snowflake_me = { version = "2.3.0", features = ["ip-fallback"] }
 ```
 
 To enable all optional features at once:
 
 ```toml
 [dependencies]
-snowflake_me = { version = "2.2.0", features = ["full"] }
+snowflake_me = { version = "2.3.0", features = ["full"] }
 ```
 
 ### Feature Flags
@@ -94,7 +94,7 @@ snowflake_me = { version = "2.2.0", features = ["full"] }
 | `use-strong-cas` | No | Use `compare_exchange` instead of `compare_exchange_weak`. Eliminates spurious CAS failures; performance depends on hardware and workload. |
 | `full` | No | Enables `std`, `serde`, `tracing`, `metrics`, and `ip-fallback`; retains weak CAS. |
 
-On `main`, the `metrics` feature uses `metrics` 0.25. Use a recorder or exporter built for 0.25: a recorder registered with 0.24 will not receive these metrics.
+With `metrics` or `full`, use a recorder or exporter built for `metrics` 0.25.
 
 ### 2. Basic Usage
 
@@ -291,7 +291,7 @@ In `no_std` environments, disable default features and provide a time source. An
 
 ```toml
 [dependencies]
-snowflake_me = { version = "2.2.0", default-features = false }
+snowflake_me = { version = "2.3.0", default-features = false }
 ```
 
 ```rust,ignore
@@ -309,6 +309,16 @@ let sf = Snowflake::builder()
 
 let id = sf.next_id().unwrap();
 ```
+
+## Upgrading to 2.3.0
+
+The ID layout and encoding alphabets are unchanged. If you use `metrics` or
+`full`, upgrade your recorder or exporter from `metrics` 0.24 to 0.25 to keep
+receiving Snowflake metrics. The default features require no migration.
+
+Single calls now reserve a sequence directly when the clock stays in the same
+millisecond. For clock limits and wide timestamp conversions, see the
+[2.3.0 changelog](CHANGELOG.md#230---2026-12-20).
 
 ## Upgrading to 2.2.0
 

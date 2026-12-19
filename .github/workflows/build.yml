@@ -141,32 +141,6 @@ jobs:
       - name: Build for WASM
         run: cargo build --target wasm32-unknown-unknown --no-default-features
 
-  msrv_check:
-    name: MSRV check
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7.0.1
-      - uses: actions/cache@v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-msrv-${{ hashFiles('**/Cargo.lock') }}
-      - name: Install rust
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.88.0"
-      - name: Check default library with MSRV
-        run: cargo +1.88.0 check --locked --lib
-      - name: Check all library features with MSRV
-        run: cargo +1.88.0 check --locked --lib --all-features
-      - name: Check no_std library with MSRV
-        run: cargo +1.88.0 check --locked --lib --no-default-features
-      - name: Check no_std library with serde and MSRV
-        run: cargo +1.88.0 check --locked --lib --no-default-features --features serde
-
   loom_check:
     name: Loom reservation model (${{ matrix.cas }})
     runs-on: ubuntu-latest
@@ -220,7 +194,6 @@ jobs:
       - test
       - no_std_check
       - wasm_check
-      - msrv_check
       - loom_check
       - doc_check
     steps:
