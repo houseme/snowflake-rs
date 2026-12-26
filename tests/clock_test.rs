@@ -408,21 +408,19 @@ fn batch_wait_timeout_budget_is_shared_after_a_chunk_completes() {
         .machine_id(&|| Ok(0))
         .data_center_id(&|| Ok(0))
         .start_time(0)
-        .clock_source(move || match clock_stage.load(Ordering::SeqCst) {
+        .clock_source(move || match clock_stage.load(Ordering::Relaxed) {
             0 => 100,
             1 => {
-                // The first batch read finds an exhausted sequence and starts
-                // the call's wait budget.
-                clock_stage.store(2, Ordering::SeqCst);
-                100
+                clock_stage.store(2, Ordering::Relaxed);
+                100 // Exhaustion starts the wait budget.
             }
             2 => {
-                // Timeouts are cooperative: the generator cannot interrupt a
-                // user callback. This chunk may complete after the deadline;
-                // the next reservation must retain the expired wait budget.
+                clock_stage.store(3, Ordering::Relaxed);
+                101 // One chunk succeeds, the budget remains active.
+            }
+            3 => {
                 std::thread::sleep(Duration::from_millis(75));
-                clock_stage.store(3, Ordering::SeqCst);
-                101
+                102
             }
             _ => 102,
         })
@@ -432,19 +430,20 @@ fn batch_wait_timeout_budget_is_shared_after_a_chunk_completes() {
         .finalize()
         .unwrap();
     sf.next_id().unwrap();
-    stage.store(1, Ordering::SeqCst);
+    stage.store(1, Ordering::Relaxed);
     let mut output = Vec::new();
     assert!(matches!(
         sf.next_ids_into(2, &mut output),
         Err(Error::WaitTimeout)
     ));
-    // A long scheduler pause or a spurious weak-CAS failure can make the call
-    // time out before publishing this chunk. It must never issue both chunks:
-    // resetting the budget per reservation would incorrectly allow that.
+    // A slow callback must not publish timestamp 102 after the deadline.
+    // Scheduling can exhaust the budget even before the first chunk.
     assert!(output.len() <= 1);
     if let Some(id) = output.first() {
         assert_eq!(sf.decompose(*id).time, 101);
     }
+    stage.store(4, Ordering::Relaxed);
+    assert_eq!(sf.decompose(sf.try_next_id().unwrap().unwrap()).time, 102);
 }
 
 #[test]

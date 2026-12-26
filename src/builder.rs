@@ -101,7 +101,9 @@ impl<'a> Builder<'a> {
     ///
     /// The timeout starts on the first wait and covers all subsequent waits
     /// within that call, including batch generation. It uses a monotonic clock
-    /// and returns [`Error::WaitTimeout`] if time does not advance in time.
+    /// and returns [`Error::WaitTimeout`] on expiry. A clock callback cannot
+    /// be interrupted. After waiting begins, the budget is checked again
+    /// before committing IDs, even if the callback reports a new tick.
     /// Without a timeout, waiting is unbounded unless the clock drift limit is
     /// exceeded. A zero timeout allows no waiting.
     #[cfg(feature = "std")]

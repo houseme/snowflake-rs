@@ -328,6 +328,11 @@ impl Snowflake {
             };
             let tick_end = first | mask;
             loop {
+                // A clock callback may itself outlast an active wait budget.
+                // Check before publishing, including on same-tick retries.
+                if let Some(budget) = &wait {
+                    budget.check_timeout(shared)?;
+                }
                 // The offset folds to zero for single IDs. Bit 63 stays clear,
                 // so the exclusive end of the returned range always fits.
                 let last = first + (count - 1).min(tick_end - first);
@@ -358,9 +363,6 @@ impl Snowflake {
                 // usable suffix. Resample across transitions and exhaustion.
                 if (state | mask) != tick_end || state == tick_end {
                     continue 'read_clock;
-                }
-                if let Some(budget) = &wait {
-                    budget.check_timeout(shared)?;
                 }
                 first = state + 1;
             }
