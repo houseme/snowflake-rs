@@ -21,6 +21,7 @@ const BASE32_ALPHABET: &[u8; 32] = b"ybndrfg8ejkmcpqxot1uwisza345h769";
 const BASE36_ALPHABET: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 const BASE58_ALPHABET: &[u8; 58] = b"123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ";
 const BASE32_LOOKUP: [u8; 256] = decode_lookup(BASE32_ALPHABET);
+const BASE36_LOOKUP: [u8; 256] = decode_lookup(BASE36_ALPHABET);
 const BASE58_LOOKUP: [u8; 256] = decode_lookup(BASE58_ALPHABET);
 
 const fn decode_lookup(alphabet: &[u8]) -> [u8; 256] {
@@ -142,6 +143,16 @@ impl SnowflakeId {
     /// the base32 alphabet or the value overflows `u64`.
     pub fn from_base32(s: &str) -> Result<Self, Error> {
         Self::from_positional::<32>(s, &BASE32_LOOKUP)
+    }
+
+    /// Decode a lowercase [`base36`](Self::base36) ID. Leading zeros are accepted.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ParseIdFailed`] for empty input, characters outside
+    /// `0-9a-z`, or a value larger than [`u64::MAX`].
+    pub fn from_base36(s: &str) -> Result<Self, Error> {
+        Self::from_positional::<36>(s, &BASE36_LOOKUP)
     }
 
     /// Decode a [`base58`](Self::base58)-encoded string back into a `SnowflakeId`.

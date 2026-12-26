@@ -369,6 +369,12 @@ fn bench_encodings(c: &mut Criterion) {
     );
     bench_decoder(
         &mut group,
+        "base36",
+        |id| id.base36(),
+        SnowflakeId::from_base36,
+    );
+    bench_decoder(
+        &mut group,
         "base58",
         |id| id.base58(),
         SnowflakeId::from_base58,

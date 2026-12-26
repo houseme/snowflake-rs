@@ -44,6 +44,7 @@ fn encodings_preserve_known_wire_values() {
         assert_eq!(id.base58(), base58, "base58 for {raw}");
         assert_eq!(id.base64(), base64, "base64 for {raw}");
         assert_eq!(SnowflakeId::from_base32(base32).unwrap(), id);
+        assert_eq!(SnowflakeId::from_base36(base36).unwrap(), id);
         assert_eq!(SnowflakeId::from_base58(base58).unwrap(), id);
         assert_eq!(SnowflakeId::from_base64(base64).unwrap(), id);
     }
@@ -92,6 +93,9 @@ fn decimal_and_hex_parsing_reject_invalid_and_out_of_range_ids() {
 
 #[test]
 fn positional_decoders_reject_empty_invalid_and_overflowing_inputs() {
+    for input in ["", "+1", "-1", "A", "1 ", "🙂", "3w5e11264sgsg"] {
+        assert!(SnowflakeId::from_base36(input).is_err(), "{input:?}");
+    }
     for input in [
         "",
         "0",
@@ -129,6 +133,7 @@ fn positional_decoders_preserve_leading_zero_compatibility() {
     assert_eq!(SnowflakeId::from_base32("yyyy").unwrap().as_u64(), 0);
     assert_eq!(SnowflakeId::from_base58("1111").unwrap().as_u64(), 0);
     assert_eq!(SnowflakeId::from_base32("yyyby").unwrap().as_u64(), 32);
+    assert_eq!(SnowflakeId::from_base36("00010").unwrap().as_u64(), 36);
     assert_eq!(SnowflakeId::from_base58("11121").unwrap().as_u64(), 58);
     assert_eq!(
         SnowflakeId::from_base32("yyyyx999999999999")
@@ -177,6 +182,7 @@ proptest! {
         prop_assert_eq!(SnowflakeId::from_base58(&id.base58()).unwrap(), id);
         prop_assert_eq!(SnowflakeId::from_base64(&id.base64()).unwrap(), id);
         prop_assert_eq!(u64::from_str_radix(&id.base36(), 36).unwrap(), raw);
+        prop_assert_eq!(SnowflakeId::from_base36(&id.base36()).unwrap(), id);
     }
 }
 
