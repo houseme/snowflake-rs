@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add `Snowflake::try_reserve_ids(limit)` for buffer-free, single-tick batches. The returned iterator owns the reservation and can be shorter than requested.
+- Add `Snowflake::id_range_at(unix_ms)` for inclusive numeric query bounds across all nodes in a layout.
+- Add `SnowflakeId::from_base36` to decode lowercase Base36 keys with checked arithmetic.
 - Add `Snowflake::try_next_id()` for callers that schedule their own retries, including `no_std` applications. It returns `Ok(None)` when a clock wait would be necessary.
 - Cover clock transitions, small batches and polling under contention in benchmarks, property tests and Loom.
 

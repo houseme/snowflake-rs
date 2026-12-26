@@ -164,6 +164,11 @@ For an externally supplied count, enforce an application limit and call
 before reserving any IDs. The [stress test](docs/BENCHMARKS.md#concurrent-stress-and-tail-latency)
 checks mixed calls for duplicates and reports single and batch latency separately.
 
+**Single-tick batches (unreleased)**. `sf.try_reserve_ids(limit)?` returns an
+iterator over up to `limit` consecutive IDs without allocating a vector or
+waiting for the clock. It may return fewer IDs, including none. The entire
+range is reserved immediately, so dropping the iterator forfeits unused IDs.
+
 ### 4. Multi-threaded Usage
 
 `Snowflake` instances can be efficiently cloned and shared between threads.
@@ -246,6 +251,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 For custom layouts, `nanos_time()` and `absolute_millis(start_time)` saturate at
 `i64::MAX` on overflow. For exact wide timestamps, calculate
 `i128::from(decomposed.time) * 1_000_000` in nanoseconds.
+
+**Querying IDs (unreleased)**. For IDs with a common layout and epoch,
+`sf.id_range_at(unix_ms)?` gives inclusive numeric bounds across all nodes.
+Use `*bounds.start()` and `*bounds.end()` for an indexed range query.
+These bounds describe the encoded timestamp and do not consume any IDs.
+To recover a numeric ID from a lowercase Base36 key, use
+`SnowflakeId::from_base36(key)?`. Variable-length text sorts differently
+from numeric IDs.
 
 ### 6. Clock Drift Protection
 

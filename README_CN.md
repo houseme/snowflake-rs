@@ -161,6 +161,8 @@ sf.next_ids_into(100, &mut ids)?;
 
 批量大小来自外部输入时，建议先设置业务上限，再调用 `ids.try_reserve(count)`。这样可在预留 ID 前处理内存分配失败。[并发压测](docs/BENCHMARKS.md#concurrent-stress-and-tail-latency)会检查混合调用产生的 ID 是否重复，并分别报告单发和批量请求的延迟。
 
+**单毫秒批量预留（未发布）**。调用 `sf.try_reserve_ids(limit)?` 获得一个迭代器，无需分配向量或等待时钟。它最多返回同一毫秒内的 `limit` 个连续 ID，剩余容量不足时会少于请求数量，也可能为空。调用时即完成预留，丢弃迭代器后未使用的 ID 不会重新发放。
+
 ### 4. 多线程用法
 
 `Snowflake` 实例可以被高效地克隆并在线程间共享。
@@ -240,6 +242,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 使用自定义位宽时，如果换算结果超出 `i64` 范围，`nanos_time()` 和 `absolute_millis(start_time)` 返回 `i64::MAX`。需要精确的纳秒值时，可用 `i128::from(decomposed.time) * 1_000_000` 计算。
+
+**按时间查询（未发布）**。对于布局和起始时间相同的 ID，`let bounds = sf.id_range_at(unix_ms)?;` 可计算指定 Unix 毫秒内所有节点的 ID 范围。将 `*bounds.start()` 和 `*bounds.end()` 作为数值主键查询的闭区间边界。该方法只计算编码时间对应的范围，不消耗 ID。小写 Base36 键可通过 `SnowflakeId::from_base36(key)?` 还原。变长字符串的字典顺序与数值顺序可能不同。
 
 ### 6. 时钟漂移保护
 
