@@ -56,13 +56,13 @@ impl SnowflakeId {
     /// Returns the lowercase hexadecimal string representation.
     #[must_use]
     pub fn hex(&self) -> String {
-        format!("{:x}", self.0)
+        self.encode_positional(b"0123456789abcdef")
     }
 
     /// Returns the binary string representation.
     #[must_use]
     pub fn base2(&self) -> String {
-        format!("{:b}", self.0)
+        self.encode_positional(b"01")
     }
 
     /// Returns the base32 encoded string using a custom alphabet.
@@ -84,8 +84,8 @@ impl SnowflakeId {
     }
 
     fn encode_positional<const N: usize>(&self, alphabet: &[u8; N]) -> String {
-        // Thirteen digits suffice for every u64 in each of the supported bases (32, 36, 58).
-        let mut buffer = [0u8; 13];
+        // The binary representation needs at most one digit per bit.
+        let mut buffer = [0u8; 64];
         let mut start = buffer.len();
         let mut id = self.0;
         loop {
@@ -98,7 +98,9 @@ impl SnowflakeId {
         }
 
         // The fixed alphabets are ASCII, so this borrows the stack buffer before one allocation.
-        String::from_utf8_lossy(&buffer[start..]).into_owned()
+        core::str::from_utf8(&buffer[start..])
+            .expect("ASCII alphabet")
+            .into()
     }
 
     /// Returns the base64 encoded string of the raw 8-byte ID.
