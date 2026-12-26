@@ -17,7 +17,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::ops::Range;
+use core::ops::{Range, RangeInclusive};
 
 /// Shared state and configuration for the [`Snowflake`] generator.
 ///
@@ -329,6 +329,44 @@ impl Snowflake {
                 first = state + 1;
             }
         }
+    }
+
+    /// Inclusive ID bounds for a Unix millisecond across all nodes sharing
+    /// this layout and epoch. The bounds are query keys, not reserved IDs.
+    ///
+    /// This only uses the encoded timestamp. It never samples the clock or
+    /// consumes sequences. During rollback, IDs issued with
+    /// [`ClockDriftStrategy::LastTimestamp`] retain their previous timestamp.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::BeforeEpoch`] before the configured epoch or
+    /// [`Error::OverTimeLimit`] beyond the timestamp field.
+    ///
+    /// ```
+    /// use snowflake_me::Snowflake;
+    /// let sf = Snowflake::default();
+    /// let bounds = sf.id_range_at(1_640_995_200_000)?;
+    /// assert_eq!(*bounds.start(), 0u64);
+    /// assert_eq!(*bounds.end(), (1u64 << 22) - 1);
+    /// # Ok::<(), snowflake_me::Error>(())
+    /// ```
+    pub fn id_range_at(&self, timestamp: i64) -> Result<RangeInclusive<SnowflakeId>, Error> {
+        let start_time = self.0.start_time;
+        if timestamp < start_time {
+            return Err(Error::BeforeEpoch {
+                timestamp,
+                start_time,
+            });
+        }
+        let shift = 63 - self.0.bit_len_time;
+        let elapsed = timestamp.abs_diff(start_time);
+        if elapsed > self.0.last_id >> shift {
+            return Err(Error::OverTimeLimit);
+        }
+        let first = elapsed << shift;
+        let last = first | ((1u64 << shift) - 1);
+        Ok(SnowflakeId::new(first)..=SnowflakeId::new(last))
     }
 
     /// Decompose a Snowflake ID into its constituent parts using the generator's configuration.

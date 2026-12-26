@@ -74,6 +74,9 @@ fn maximum_time_width_can_generate_at_the_epoch() {
         .finalize()
         .unwrap();
 
+    let bounds = sf.id_range_at(i64::MAX).unwrap();
+    assert_eq!(*bounds.start(), i64::MAX as u64);
+    assert_eq!(bounds.start(), bounds.end());
     assert_eq!(sf.next_id().unwrap().as_u64(), 0);
 }
 
@@ -87,8 +90,46 @@ fn maximum_sequence_width_can_generate_at_the_epoch() {
         .finalize()
         .unwrap();
 
+    let bounds = sf.id_range_at(0).unwrap();
+    assert_eq!(*bounds.start(), 0u64);
+    assert_eq!(*bounds.end(), i64::MAX as u64);
+    assert!(matches!(sf.id_range_at(1), Err(Error::OverTimeLimit)));
     let ids = sf.next_ids(2).unwrap();
     assert_eq!((ids[0].as_u64(), ids[1].as_u64()), (0, 1));
+}
+
+#[test]
+fn timestamp_bounds_cover_all_nodes_without_reading_or_advancing_the_clock() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let enabled = Arc::new(AtomicBool::new(true));
+    let clock = enabled.clone();
+    let sf = builder()
+        .start_time(-10)
+        .clock_source(move || {
+            assert!(clock.load(Ordering::Relaxed));
+            -9
+        })
+        .finalize()
+        .unwrap();
+    enabled.store(false, Ordering::Relaxed);
+    let bounds = sf.id_range_at(-9).unwrap();
+    assert_eq!(*bounds.start(), sf.compose(1, 0, 0, 0).unwrap());
+    assert_eq!(*bounds.end(), sf.compose(1, 31, 31, 4095).unwrap());
+    assert!(matches!(
+        sf.id_range_at(-11),
+        Err(Error::BeforeEpoch {
+            timestamp: -11,
+            start_time: -10
+        })
+    ));
+    assert!(matches!(
+        sf.id_range_at((1 << 41) - 10),
+        Err(Error::OverTimeLimit)
+    ));
+    enabled.store(true, Ordering::Relaxed);
+    assert_eq!(sf.next_id().unwrap(), *bounds.start());
 }
 
 #[test]

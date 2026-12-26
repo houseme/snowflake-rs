@@ -43,7 +43,11 @@ proptest! {
         let prefix = (time << (dc_bits + machine_bits + seq_bits))
             | (u64::from(dc) << (machine_bits + seq_bits))
             | (u64::from(machine) << seq_bits);
+        let bounds = sf.id_range_at(time as i64).unwrap();
+        prop_assert_eq!(sf.decompose(*bounds.start()).time, time);
+        prop_assert_eq!(sf.decompose(*bounds.end()).time, time);
         for (seq, id) in ids.into_iter().enumerate() {
+            prop_assert!(bounds.contains(&id));
             prop_assert_eq!(id.as_u64(), prefix | seq as u64);
             let parts = sf.decompose(id);
             prop_assert_eq!(
