@@ -173,7 +173,7 @@ short local benchmark into a universal speedup or production latency claim.
 
 ## Local reservation comparison against 2.3.0
 
-The unreleased generator stores the last wire ID in the atomic so that single
+The 2.4.0 generator stores the last wire ID in the atomic so that single
 and batch reservations can claim consecutive IDs directly. Like
 [Snowdon](https://docs.rs/snowdon/0.2.0/snowdon/struct.Generator.html), it
 distinguishes temporary exhaustion from the end of the ID space.

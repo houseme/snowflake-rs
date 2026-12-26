@@ -1,6 +1,6 @@
 [package]
 name = "snowflake_me"
-version = "2.3.0"
+version = "2.4.0"
 authors = ["houseme <housemecn@gmail.com> and housemecn <houseme@outlook.com>"]
 license = "MIT OR Apache-2.0"
 description = "A distributed unique ID generator inspired by Twitter's Snowflake"

@@ -65,21 +65,21 @@ Add this library to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-snowflake_me = "2.3.0"
+snowflake_me = "2.4.0"
 ```
 
 To enable the IP address fallback feature:
 
 ```toml
 [dependencies]
-snowflake_me = { version = "2.3.0", features = ["ip-fallback"] }
+snowflake_me = { version = "2.4.0", features = ["ip-fallback"] }
 ```
 
 To enable all optional features at once:
 
 ```toml
 [dependencies]
-snowflake_me = { version = "2.3.0", features = ["full"] }
+snowflake_me = { version = "2.4.0", features = ["full"] }
 ```
 
 ### Feature Flags
@@ -164,7 +164,7 @@ For an externally supplied count, enforce an application limit and call
 before reserving any IDs. The [stress test](docs/BENCHMARKS.md#concurrent-stress-and-tail-latency)
 checks mixed calls for duplicates and reports single and batch latency separately.
 
-**Single-tick batches (unreleased)**. `sf.try_reserve_ids(limit)?` returns an
+**Single-tick batches**. `sf.try_reserve_ids(limit)?` returns an
 iterator over up to `limit` consecutive IDs without allocating a vector or
 waiting for the clock. It may return fewer IDs, including none. The entire
 range is reserved immediately, so dropping the iterator forfeits unused IDs.
@@ -252,7 +252,7 @@ For custom layouts, `nanos_time()` and `absolute_millis(start_time)` saturate at
 `i64::MAX` on overflow. For exact wide timestamps, calculate
 `i128::from(decomposed.time) * 1_000_000` in nanoseconds.
 
-**Querying IDs (unreleased)**. For IDs with a common layout and epoch,
+**Querying IDs**. For IDs with a common layout and epoch,
 `sf.id_range_at(unix_ms)?` gives inclusive numeric bounds across all nodes.
 Use `*bounds.start()` and `*bounds.end()` for an indexed range query.
 These bounds describe the encoded timestamp and do not consume any IDs.
@@ -292,7 +292,7 @@ Available strategies:
 
 `wait_timeout(Duration)` is available with `std` and bounds the waiting period within one generation call using a monotonic clock. It is separate from the allowed wall-clock rollback magnitude. Calls can return `Error::WaitTimeout`; timestamps before the epoch are reported as `Error::BeforeEpoch` when they cannot be handled by the configured strategy.
 
-**Polling (unreleased)**. Use `sf.try_next_id()?` to decide when to retry, including
+**Polling**. Use `sf.try_next_id()?` to decide when to retry, including
 in `no_std`. It returns `Some(id)` on success and `None` when a full sequence
 or the configured drift policy requires waiting. A pending call consumes no
 ID and ignores the wait timeout. Retry on a later clock tick or yield to your
@@ -311,7 +311,7 @@ In `no_std` environments, disable default features and provide a time source. An
 
 ```toml
 [dependencies]
-snowflake_me = { version = "2.3.0", default-features = false }
+snowflake_me = { version = "2.4.0", default-features = false }
 ```
 
 ```rust,ignore
@@ -329,6 +329,18 @@ let sf = Snowflake::builder()
 
 let id = sf.next_id().unwrap();
 ```
+
+## Upgrading to 2.4.0
+
+The ID layout, epoch defaults and encoding alphabets are unchanged.
+Use `try_next_id` or `try_reserve_ids` to schedule retries yourself.
+`id_range_at` provides numeric query bounds and `SnowflakeId::from_base36`
+decodes lowercase keys.
+
+After a clock wait starts, the generator checks the timeout again before
+committing IDs. If a clock callback returns late, `next_ids_into` retains
+only the prefix already committed. Numeric formatting now honors width and
+zero padding. See the [2.4.0 changelog](CHANGELOG.md#240---2026-12-26).
 
 ## Upgrading to 2.3.0
 

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-26
+
 ### Fixed
 
 - Recheck an active clock wait timeout before publishing IDs when a clock callback returns late. Previously appended IDs remain valid.
@@ -348,7 +350,8 @@ See `docs/chrono-to-jiff-migration.md` for the full feasibility analysis and rat
 
 This is the initial version.
 
-[Unreleased]: https://github.com/houseme/snowflake-rs/compare/2.3.0...HEAD
+[Unreleased]: https://github.com/houseme/snowflake-rs/compare/2.4.0...HEAD
+[2.4.0]: https://github.com/houseme/snowflake-rs/releases/tag/2.4.0
 [2.3.0]: https://github.com/houseme/snowflake-rs/releases/tag/2.3.0
 [2.2.0]: https://github.com/houseme/snowflake-rs/releases/tag/2.2.0
 [2.1.1]: https://github.com/houseme/snowflake-rs/releases/tag/2.1.1
