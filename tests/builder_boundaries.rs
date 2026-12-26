@@ -1,6 +1,6 @@
 //! Regression coverage for configuration validation and injected clock setup.
 
-use snowflake_me::{Builder, ClockDriftStrategy, Error, Snowflake};
+use snowflake_me::{Builder, ClockDriftStrategy, DecomposedSnowflake, Error, Snowflake};
 
 fn builder() -> Builder<'static> {
     Snowflake::builder()
@@ -37,6 +37,25 @@ fn invalid_bit_layouts_return_errors_without_overflowing() {
             "invalid layout {time}/{sequence}/{data_center}/{machine} was not rejected"
         );
     }
+}
+
+#[test]
+fn standalone_decoding_supports_node_fields_wider_than_builder_ids() {
+    let raw = i64::MAX as u64;
+    assert_eq!(
+        DecomposedSnowflake::decompose(raw, 0, 0, 63, 0).data_center_id,
+        raw
+    );
+    assert_eq!(
+        DecomposedSnowflake::decompose(raw, 0, 0, 0, 63).machine_id,
+        raw
+    );
+}
+
+#[test]
+#[should_panic(expected = "Total bit length must be 63")]
+fn standalone_decoding_validates_widths_before_shifting() {
+    let _ = DecomposedSnowflake::decompose(0, 255, 54, 5, 5);
 }
 
 #[test]

@@ -19,6 +19,46 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::{Range, RangeInclusive};
 
+/// Validated wire layout. Raw decoding permits wider node fields than the
+/// builder, whose node providers return u16.
+pub(crate) struct Layout {
+    pub(crate) time_shift: u8,
+    pub(crate) data_center_shift: u8,
+    pub(crate) machine_shift: u8,
+    pub(crate) time_mask: u64,
+    pub(crate) data_center_mask: u64,
+    pub(crate) machine_mask: u64,
+    pub(crate) sequence_mask: u64,
+}
+
+impl Layout {
+    pub(crate) fn new(time: u8, seq: u8, dc: u8, machine: u8) -> Option<Self> {
+        if u16::from(time) + u16::from(seq) + u16::from(dc) + u16::from(machine) != 63 {
+            return None;
+        }
+        Some(Self {
+            time_shift: 63 - time,
+            data_center_shift: seq + machine,
+            machine_shift: seq,
+            time_mask: (1u64 << time) - 1,
+            data_center_mask: (1u64 << dc) - 1,
+            machine_mask: (1u64 << machine) - 1,
+            sequence_mask: (1u64 << seq) - 1,
+        })
+    }
+
+    fn decompose(&self, id: SnowflakeId) -> DecomposedSnowflake {
+        let raw = id.as_u64();
+        DecomposedSnowflake {
+            id,
+            time: raw >> self.time_shift,
+            data_center_id: (raw >> self.data_center_shift) & self.data_center_mask,
+            machine_id: (raw >> self.machine_shift) & self.machine_mask,
+            sequence: raw & self.sequence_mask,
+        }
+    }
+}
+
 /// Shared state and configuration for the [`Snowflake`] generator.
 ///
 /// Designed to be lock-free for high concurrency performance.
@@ -35,18 +75,9 @@ pub(crate) struct SharedSnowflake {
     pub(crate) start_time: i64,
     /// Node identifiers already shifted into their positions in the wire ID.
     pub(crate) node_bits: u64,
-    /// Largest sequence within one millisecond.
-    pub(crate) sequence_mask: u64,
     /// Last ID reachable by both the clock and the time field.
     pub(crate) last_id: u64,
-    /// Bit length of the timestamp section.
-    pub(crate) bit_len_time: u8,
-    /// Bit length of the sequence number section.
-    pub(crate) bit_len_sequence: u8,
-    /// Bit length of the data center ID section.
-    pub(crate) bit_len_data_center_id: u8,
-    /// Bit length of the machine ID section.
-    pub(crate) bit_len_machine_id: u8,
+    pub(crate) layout: Layout,
     /// Strategy for handling backward clock drift.
     pub(crate) clock_drift_strategy: ClockDriftStrategy,
     /// Maximum allowed clock drift in milliseconds (for `Wait` strategy).
@@ -242,16 +273,17 @@ impl Snowflake {
     #[inline(always)]
     fn reserve(&self, count: u64, mut wait: Option<&mut WaitBudget>) -> Result<Range<u64>, Error> {
         let shared = &self.0;
-        let shift = 63 - shared.bit_len_time;
-        let mask = shared.sequence_mask;
+        let shift = shared.layout.time_shift;
+        let mask = shared.layout.sequence_mask;
         let mut observed_drift = false;
         let mut observed_exhaustion = false;
         let mut state = shared.state.load(Ordering::Relaxed);
 
+        // Later chunks share the budget of the entire batch.
+        if let Some(budget) = &wait {
+            budget.check_timeout(shared)?;
+        }
         'read_clock: loop {
-            if let Some(budget) = &wait {
-                budget.check_timeout(shared)?;
-            }
             if state == shared.last_id {
                 #[cfg(feature = "metrics")]
                 metrics::counter!("snowflake_sequence_exhaustion_total").increment(1);
@@ -362,6 +394,9 @@ impl Snowflake {
                 // Only a competing writer in the same tick can leave a
                 // usable suffix. Resample across transitions and exhaustion.
                 if (state | mask) != tick_end || state == tick_end {
+                    if let Some(budget) = &wait {
+                        budget.check_timeout(shared)?;
+                    }
                     continue 'read_clock;
                 }
                 first = state + 1;
@@ -397,7 +432,7 @@ impl Snowflake {
                 start_time,
             });
         }
-        let shift = 63 - self.0.bit_len_time;
+        let shift = self.0.layout.time_shift;
         let elapsed = timestamp.abs_diff(start_time);
         if elapsed > self.0.last_id >> shift {
             return Err(Error::OverTimeLimit);
@@ -410,13 +445,7 @@ impl Snowflake {
     /// Decompose a Snowflake ID into its constituent parts using the generator's configuration.
     #[must_use]
     pub fn decompose(&self, id: SnowflakeId) -> DecomposedSnowflake {
-        DecomposedSnowflake::decompose(
-            id.as_u64(),
-            self.0.bit_len_time,
-            self.0.bit_len_sequence,
-            self.0.bit_len_data_center_id,
-            self.0.bit_len_machine_id,
-        )
+        self.0.layout.decompose(id)
     }
 
     /// Compose a Snowflake ID from its components — the inverse of [`decompose`](Self::decompose).
@@ -428,6 +457,7 @@ impl Snowflake {
     ///
     /// Returns [`Error::ParseIdFailed`] if any component exceeds its configured
     /// bit width.
+    #[inline]
     pub fn compose(
         &self,
         time: u64,
@@ -435,33 +465,20 @@ impl Snowflake {
         machine_id: u64,
         sequence: u64,
     ) -> Result<SnowflakeId, Error> {
-        let bit_len_sequence = self.0.bit_len_sequence;
-        let bit_len_machine_id = self.0.bit_len_machine_id;
-        let bit_len_data_center_id = self.0.bit_len_data_center_id;
-        let bit_len_time = self.0.bit_len_time;
-
-        let sequence_max = self.0.sequence_mask;
-        let machine_max = (1u64 << bit_len_machine_id) - 1;
-        let data_center_max = (1u64 << bit_len_data_center_id) - 1;
-        let time_max = (1u64 << bit_len_time) - 1;
-
-        if time > time_max
-            || data_center_id > data_center_max
-            || machine_id > machine_max
-            || sequence > sequence_max
+        let layout = &self.0.layout;
+        if time > layout.time_mask
+            || data_center_id > layout.data_center_mask
+            || machine_id > layout.machine_mask
+            || sequence > layout.sequence_mask
         {
             return Err(Error::ParseIdFailed(format!(
                 "component out of range for compose: time={time}, data_center_id={data_center_id}, machine_id={machine_id}, sequence={sequence}"
             )));
         }
 
-        let machine_shift = bit_len_sequence;
-        let data_center_shift = bit_len_machine_id + machine_shift;
-        let time_shift = bit_len_data_center_id + data_center_shift;
-
-        let id = (time << time_shift)
-            | (data_center_id << data_center_shift)
-            | (machine_id << machine_shift)
+        let id = (time << layout.time_shift)
+            | (data_center_id << layout.data_center_shift)
+            | (machine_id << layout.machine_shift)
             | sequence;
         Ok(SnowflakeId::new(id))
     }
@@ -507,7 +524,12 @@ impl WaitBudget {
             if timeout.is_zero() {
                 return Err(Error::WaitTimeout);
             }
-            self.started.get_or_insert_with(std::time::Instant::now);
+            if self.started.is_none() {
+                // The first timer read starts the budget. Retry immediately
+                // instead of reading the monotonic clock twice in succession.
+                self.started = Some(std::time::Instant::now());
+                return Ok(());
+            }
         }
         if self.spins < 64 {
             self.spins += 1;
@@ -520,7 +542,7 @@ impl WaitBudget {
             #[cfg(all(not(feature = "std"), not(loom)))]
             core::hint::spin_loop();
         }
-        Ok(())
+        self.check_timeout(_shared)
     }
 }
 
@@ -555,29 +577,14 @@ impl DecomposedSnowflake {
         bit_len_data_center_id: u8,
         bit_len_machine_id: u8,
     ) -> Self {
-        let total_bits = bit_len_time as u32
-            + bit_len_sequence as u32
-            + bit_len_data_center_id as u32
-            + bit_len_machine_id as u32;
-        assert_eq!(total_bits, 63, "Total bit length must be 63");
-
-        // Compute the bit-shift offset for each ID section.
-        let sequence_shift = 0;
-        let machine_id_shift = sequence_shift + bit_len_sequence;
-        let data_center_id_shift = machine_id_shift + bit_len_machine_id;
-        let time_shift = data_center_id_shift + bit_len_data_center_id;
-
-        let sequence_mask = (1u64 << bit_len_sequence) - 1;
-        let machine_id_mask = (1u64 << bit_len_machine_id) - 1;
-        let data_center_id_mask = (1u64 << bit_len_data_center_id) - 1;
-
-        Self {
-            id: SnowflakeId::new(id),
-            time: id >> time_shift,
-            data_center_id: (id >> data_center_id_shift) & data_center_id_mask,
-            machine_id: (id >> machine_id_shift) & machine_id_mask,
-            sequence: (id >> sequence_shift) & sequence_mask,
-        }
+        Layout::new(
+            bit_len_time,
+            bit_len_sequence,
+            bit_len_data_center_id,
+            bit_len_machine_id,
+        )
+        .expect("Total bit length must be 63")
+        .decompose(SnowflakeId::new(id))
     }
 
     /// Returns the underlying `SnowflakeId`.

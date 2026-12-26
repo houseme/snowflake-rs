@@ -33,6 +33,24 @@ proptest! {
             .bit_len_machine_id(machine_bits)
             .finalize()
             .unwrap();
+        // Arbitrary wire values exercise every field, including the highest bit
+        // in each mask. Use the low 63 bits since the sign bit is reserved.
+        let wire = raw & (i64::MAX as u64);
+        let parts = sf.decompose(wire.into());
+        let direct = DecomposedSnowflake::decompose(wire, time_bits, seq_bits, dc_bits, machine_bits);
+        prop_assert_eq!(
+            (parts.time, parts.data_center_id, parts.machine_id, parts.sequence),
+            (direct.time, direct.data_center_id, direct.machine_id, direct.sequence)
+        );
+        prop_assert_eq!(
+            sf.compose(parts.time, parts.data_center_id, parts.machine_id, parts.sequence).unwrap(),
+            wire
+        );
+        prop_assert!(sf.compose(1 << time_bits, 0, 0, 0).is_err());
+        prop_assert!(sf.compose(0, 1 << dc_bits, 0, 0).is_err());
+        prop_assert!(sf.compose(0, 0, 1 << machine_bits, 0).is_err());
+        prop_assert!(sf.compose(0, 0, 0, 1 << seq_bits).is_err());
+
         // Stay within one tick, even if the sequence has zero bits.
         let count = (requested as u64).min(1u64 << seq_bits) as usize;
         let mut ids = vec![sf.next_id().unwrap()];

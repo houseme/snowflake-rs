@@ -399,6 +399,38 @@ fn positive_wait_timeout_expires_while_the_clock_stays_stalled() {
 
 #[cfg(feature = "std")]
 #[test]
+fn late_rollback_recovery_does_not_consume_the_next_sequence() {
+    use std::time::Duration;
+
+    let stage = Arc::new(AtomicUsize::new(0));
+    let clock = stage.clone();
+    let sf = Snowflake::builder()
+        .machine_id(&|| Ok(0))
+        .data_center_id(&|| Ok(0))
+        .start_time(0)
+        .clock_source(move || match clock.load(Ordering::Relaxed) {
+            1 => {
+                clock.store(2, Ordering::Relaxed);
+                99
+            }
+            2 => {
+                clock.store(3, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(10));
+                100
+            }
+            _ => 100,
+        })
+        .wait_timeout(Duration::from_millis(5))
+        .finalize()
+        .unwrap();
+    let first = sf.next_id().unwrap();
+    stage.store(1, Ordering::Relaxed);
+    assert!(matches!(sf.next_id(), Err(Error::WaitTimeout)));
+    assert_eq!(sf.next_id().unwrap(), first.as_u64() + 1);
+}
+
+#[cfg(feature = "std")]
+#[test]
 fn batch_wait_timeout_budget_is_shared_after_a_chunk_completes() {
     use std::time::Duration;
 

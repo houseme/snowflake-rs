@@ -9,7 +9,7 @@
 use crate::Snowflake;
 use crate::clock::ClockDriftStrategy;
 use crate::error::{BoxDynError, Error};
-use crate::snowflake::SharedSnowflake;
+use crate::snowflake::{Layout, SharedSnowflake};
 use crate::sync::{Arc, AtomicU64};
 
 extern crate alloc;
@@ -205,21 +205,19 @@ impl<'a> Builder<'a> {
     ///
     /// Returns an error if validation fails or any configured closure returns an error.
     pub fn finalize(self) -> Result<Snowflake, Error> {
-        let total_bits = u16::from(self.bit_len_time)
-            + u16::from(self.bit_len_sequence)
-            + u16::from(self.bit_len_data_center_id)
-            + u16::from(self.bit_len_machine_id);
-        if total_bits != 63
-            || self.bit_len_data_center_id > u16::BITS as u8
-            || self.bit_len_machine_id > u16::BITS as u8
-        {
-            return Err(Error::InvalidBitLength(
-                self.bit_len_time,
-                self.bit_len_sequence,
-                self.bit_len_data_center_id,
-                self.bit_len_machine_id,
-            ));
-        }
+        let layout = Layout::new(
+            self.bit_len_time,
+            self.bit_len_sequence,
+            self.bit_len_data_center_id,
+            self.bit_len_machine_id,
+        )
+        .filter(|_| self.bit_len_data_center_id <= 16 && self.bit_len_machine_id <= 16)
+        .ok_or(Error::InvalidBitLength(
+            self.bit_len_time,
+            self.bit_len_sequence,
+            self.bit_len_data_center_id,
+            self.bit_len_machine_id,
+        ))?;
 
         if let Some(max_ms) = self.max_clock_drift_ms
             && max_ms < 0
@@ -247,7 +245,7 @@ impl<'a> Builder<'a> {
             None
         };
 
-        let machine_id_mask = ((1u64 << self.bit_len_machine_id) - 1) as u16;
+        let machine_id_mask = layout.machine_mask as u16;
         let machine_id = if let Some(machine_id_fn) = self.machine_id {
             machine_id_fn().map_err(Error::MachineIdFailed)?
         } else {
@@ -280,7 +278,7 @@ impl<'a> Builder<'a> {
             return Err(Error::CheckMachineIdFailed);
         }
 
-        let data_center_id_mask = ((1u64 << self.bit_len_data_center_id) - 1) as u16;
+        let data_center_id_mask = layout.data_center_mask as u16;
         let data_center_id = if let Some(data_center_id_fn) = self.data_center_id {
             data_center_id_fn().map_err(Error::DataCenterIdFailed)?
         } else {
@@ -312,23 +310,17 @@ impl<'a> Builder<'a> {
             return Err(Error::CheckDataCenterIdFailed);
         }
 
-        let sequence_mask = (1u64 << self.bit_len_sequence) - 1;
-        let node_bits = ((u64::from(data_center_id) << self.bit_len_machine_id)
-            | u64::from(machine_id))
-            << self.bit_len_sequence;
+        let node_bits = (u64::from(data_center_id) << layout.data_center_shift)
+            | (u64::from(machine_id) << layout.machine_shift);
         // A positive epoch can leave fewer milliseconds on the signed clock
         // than fit in the wire format. Neither limit can be waited past.
-        let last_time = ((1u64 << self.bit_len_time) - 1).min(i64::MAX.abs_diff(start_time));
+        let last_time = layout.time_mask.min(i64::MAX.abs_diff(start_time));
         let shared = Arc::new(SharedSnowflake {
             state: AtomicU64::new(u64::MAX),
             start_time,
             node_bits,
-            sequence_mask,
-            last_id: (last_time << (63 - self.bit_len_time)) | node_bits | sequence_mask,
-            bit_len_time: self.bit_len_time,
-            bit_len_sequence: self.bit_len_sequence,
-            bit_len_data_center_id: self.bit_len_data_center_id,
-            bit_len_machine_id: self.bit_len_machine_id,
+            last_id: (last_time << layout.time_shift) | node_bits | layout.sequence_mask,
+            layout,
             clock_drift_strategy: self.clock_drift_strategy,
             max_clock_drift_ms: self.max_clock_drift_ms,
             clock_source: self.clock_source,
