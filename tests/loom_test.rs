@@ -152,3 +152,20 @@ fn concurrent_polls_race_for_the_last_sequence() {
         assert_eq!(sf.try_next_id().unwrap(), None);
     });
 }
+
+#[test]
+fn polling_batches_split_a_tick_without_overlap() {
+    loom::model(|| {
+        let sf = generator(|| 1);
+        let other = sf.clone();
+        let worker = loom::thread::spawn(move || other.try_reserve_ids(3).unwrap());
+        let local = sf.try_reserve_ids(3).unwrap();
+        let mut ids: Vec<_> = local.chain(worker.join().unwrap()).collect();
+        ids.sort_unstable();
+        assert!(
+            ids.into_iter()
+                .eq((0..4).map(|seq| sf.compose(1, 1, 1, seq).unwrap()))
+        );
+        assert_eq!(sf.try_next_id().unwrap(), None);
+    });
+}

@@ -129,6 +129,42 @@ impl Snowflake {
         Ok(self.reserve(1, None)?.next().map(SnowflakeId::new))
     }
 
+    /// Reserve up to `limit` consecutive IDs in one millisecond without a
+    /// buffer or a clock wait. The iterator may be shorter than requested.
+    /// It is empty for a zero limit or when [`Self::try_next_id`] would
+    /// return `Ok(None)`.
+    ///
+    /// The reservation happens immediately. Dropping the iterator discards
+    /// unused IDs. Iteration never reads the clock or touches shared state.
+    /// Use [`Self::next_ids_into`] for an exact count across multiple ticks.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::try_next_id`].
+    ///
+    /// ```
+    /// use snowflake_me::Snowflake;
+    /// let sf = Snowflake::builder()
+    ///     .start_time(0).clock_source(|| 1)
+    ///     .machine_id(&|| Ok(1)).data_center_id(&|| Ok(1))
+    ///     .finalize()?;
+    /// let ids = sf.try_reserve_ids(5_000)?;
+    /// assert_eq!(ids.count(), 4_096);
+    /// assert_eq!(sf.try_next_id()?, None);
+    /// # Ok::<(), snowflake_me::Error>(())
+    /// ```
+    pub fn try_reserve_ids(
+        &self,
+        limit: usize,
+    ) -> Result<impl Iterator<Item = SnowflakeId> + use<>, Error> {
+        let ids = if limit == 0 {
+            0..0
+        } else {
+            self.reserve(limit as u64, None)?
+        };
+        Ok(ids.map(SnowflakeId::new))
+    }
+
     /// Generate multiple unique IDs in a single call.
     ///
     /// Reserves contiguous sequences with one CAS per chunk. Returned IDs are

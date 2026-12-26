@@ -81,6 +81,7 @@ fn empty_batch_does_not_read_clock_or_change_output() {
         .unwrap();
     enabled.store(1, Ordering::SeqCst);
     let mut ids = vec![SnowflakeId::new(42)];
+    assert_eq!(sf.try_reserve_ids(0).unwrap().next(), None);
     sf.next_ids_into(0, &mut ids).unwrap();
     assert_eq!(ids, vec![SnowflakeId::new(42)]);
 }
@@ -184,4 +185,59 @@ fn a_competing_tick_requires_a_fresh_clock_read_before_retrying() {
     ));
     now.store(102, Ordering::Relaxed);
     assert_eq!(sf.next_ids(1).unwrap(), [sf.compose(102, 2, 1, 1).unwrap()]);
+}
+
+#[test]
+fn reservations_are_eager_and_never_cross_a_tick() {
+    use std::sync::atomic::AtomicI64;
+    let now = Arc::new(AtomicI64::new(100));
+    let clock = now.clone();
+    let sf = Snowflake::builder()
+        .start_time(0)
+        .clock_source(move || clock.load(Ordering::Relaxed))
+        .machine_id(&|| Ok(7))
+        .data_center_id(&|| Ok(3))
+        .bit_len_time(50)
+        .bit_len_sequence(3)
+        .max_clock_drift_ms(1)
+        .finalize()
+        .unwrap();
+    {
+        let mut reserved = sf.clone().try_reserve_ids(3).unwrap();
+        assert_eq!(sf.decompose(sf.next_id().unwrap()).sequence, 3);
+        assert_eq!(reserved.next(), Some(sf.compose(100, 3, 7, 0).unwrap()));
+    }
+    now.store(99, Ordering::Relaxed);
+    assert_eq!(sf.try_reserve_ids(1).unwrap().next(), None);
+    now.store(98, Ordering::Relaxed);
+    assert!(matches!(
+        sf.try_reserve_ids(1),
+        Err(Error::ClockDriftExceeded { .. })
+    ));
+    now.store(100, Ordering::Relaxed);
+    let rest = sf.try_reserve_ids(usize::MAX).unwrap();
+    assert_eq!(sf.try_reserve_ids(1).unwrap().next(), None);
+    now.store(101, Ordering::Relaxed);
+    assert_eq!(sf.next_id().unwrap(), sf.compose(101, 3, 7, 0).unwrap());
+    assert!(rest.eq((4..8).map(|seq| sf.compose(100, 3, 7, seq).unwrap())));
+}
+
+#[test]
+fn reservation_reaches_the_signed_limit_without_allocating_a_batch() {
+    let sf = Snowflake::builder()
+        .start_time(0)
+        .clock_source(|| (1 << 41) - 1)
+        .machine_id(&|| Ok(31))
+        .data_center_id(&|| Ok(31))
+        .finalize()
+        .unwrap();
+    assert_eq!(
+        sf.try_reserve_ids(usize::MAX)
+            .unwrap()
+            .last()
+            .unwrap()
+            .int64(),
+        i64::MAX
+    );
+    assert!(matches!(sf.try_reserve_ids(1), Err(Error::OverTimeLimit)));
 }

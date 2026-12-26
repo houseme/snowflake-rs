@@ -136,6 +136,7 @@ fn competing_polls_fill_exactly_one_tick() {
                     ready.wait();
                     while let Some(id) = sf.try_next_id().unwrap() {
                         local.push(id);
+                        local.extend(sf.try_reserve_ids(30).unwrap());
                         assert!(local.len() <= 1 << 16);
                     }
                     assert!(local.is_sorted());

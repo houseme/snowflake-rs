@@ -106,6 +106,13 @@ fn bench_next_id(c: &mut Criterion) {
     }
     group.finish();
 
+    c.bench_function("try_reserve_ids/fixed_clock/100", |b| {
+        b.iter(|| {
+            let ids = sf.try_reserve_ids(100).unwrap();
+            black_box(ids.last().unwrap())
+        });
+    });
+
     // Exercise a timestamp transition on every call, including the clock increment.
     let tick = AtomicI64::new(0);
     let sf = Snowflake::builder()

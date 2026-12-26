@@ -28,6 +28,7 @@ run, append `--test` after `--`; smoke runs verify execution, not performance.
 | `next_id/fixed_clock/single` | A constant clock callback at the epoch and 53 sequence bits isolate reservation costs from the OS clock. |
 | `next_ids/fixed_clock/batch_reuse/{1,8,32,100}` | One reservation into a preallocated buffer with the same fixed clock. Compare time per batch at equal sizes. |
 | `next_id/advancing_clock/single` | An atomic counter advances one millisecond on every read. Each call pays for the counter and starts a new tick. |
+| `try_reserve_ids/fixed_clock/100` | Reserve 100 IDs without a buffer and consume only the last one. This measures reservation cost, excluding materializing the batch. |
 | `stalled_clock/poll` | The current tick is full. Check that `try_next_id()` returns `Ok(None)` on every call. |
 | `stalled_clock/zero_timeout` | With `std`, an exhausted millisecond and zero wait budget must return `Error::WaitTimeout` on each call. |
 | `concurrent/{default_capacity,high_capacity}/{1,2,4,8,16}` | Shared-state generation using persistent worker threads. Each Criterion iteration represents 1,000 IDs per worker. |
@@ -76,7 +77,7 @@ those runs are not directly comparable to the production-clock `std` groups.
 
 The `std` integration test runs a small mixed workload in `cargo test`.
 A separate fixed-clock test starts eight workers together, drains a single
-16-bit sequence using `try_next_id()`, then checks all 65,536 IDs against
+16-bit sequence using `try_next_id()` and `try_reserve_ids(30)`, then checks all 65,536 IDs against
 the expected node and sequence. Run the configurable workload in release
 mode on an otherwise idle machine.
 
