@@ -12,6 +12,7 @@ Cargo.lock
 doc/doc.md
 docs/*
 !docs/BENCHMARKS.md
+!docs/FLAKEMINT.md
 fuzz/target/
 
 # IDE configs (JetBrains)
