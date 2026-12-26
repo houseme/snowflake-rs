@@ -92,6 +92,9 @@ fn bench_next_id(c: &mut Criterion) {
     c.bench_function("next_id/fixed_clock/single", |b| {
         b.iter(|| black_box(sf.next_id().unwrap()))
     });
+    c.bench_function("try_next_id/fixed_clock/single", |b| {
+        b.iter(|| black_box(sf.try_next_id().unwrap().unwrap()))
+    });
     let mut group = c.benchmark_group("next_ids/fixed_clock");
     for count in [1, 8, 32, 100] {
         let mut ids = Vec::with_capacity(count);
@@ -131,6 +134,22 @@ fn bench_next_id(c: &mut Criterion) {
 
 #[cfg(feature = "std")]
 fn bench_stalled_clock(c: &mut Criterion) {
+    // One sequence per tick and two reads per tick force one retry per ID.
+    let reads = AtomicI64::new(0);
+    let recovering = Snowflake::builder()
+        .machine_id(&|| Ok(1))
+        .data_center_id(&|| Ok(1))
+        .start_time(0)
+        .clock_source(move || reads.fetch_add(1, Ordering::Relaxed) / 2)
+        .bit_len_time(53)
+        .bit_len_sequence(0)
+        .wait_timeout(std::time::Duration::from_secs(1))
+        .finalize()
+        .unwrap();
+    c.bench_function("stalled_clock/recover", |b| {
+        b.iter(|| black_box(recovering.next_id().unwrap()))
+    });
+
     let sf = Snowflake::builder()
         .machine_id(&|| Ok(1))
         .data_center_id(&|| Ok(1))
@@ -306,6 +325,10 @@ fn bench_next_ids(c: &mut Criterion) {
 fn bench_decompose(c: &mut Criterion) {
     let sf = generator(false);
     let id = sf.next_id().expect("ID generation must succeed");
+    let now = system_millis();
+    c.bench_function("id_range_at", |b| {
+        b.iter(|| black_box(sf.id_range_at(black_box(now)).unwrap()))
+    });
     c.bench_function("decompose", |b| {
         b.iter(|| black_box(sf.decompose(black_box(id))))
     });
@@ -345,6 +368,10 @@ fn bench_decoder(
             expected
         );
     }
+    group.bench_function(BenchmarkId::new("full_width", name), |b| {
+        let input = inputs.last().unwrap().as_str();
+        b.iter(|| black_box(decode(black_box(input)).unwrap()))
+    });
     group.bench_function(name, |b| {
         let mut cursor = 0;
         b.iter(|| {
@@ -358,6 +385,7 @@ fn bench_decoder(
 fn bench_encodings(c: &mut Criterion) {
     let mut group = c.benchmark_group("encoding");
     group.throughput(Throughput::Elements(1));
+    bench_encoder(&mut group, "display", |id| id.to_string());
     bench_encoder(&mut group, "hex", |id| id.hex());
     bench_encoder(&mut group, "base2", |id| id.base2());
     bench_encoder(&mut group, "base32", |id| id.base32());

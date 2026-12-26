@@ -26,9 +26,11 @@ run, append `--test` after `--`; smoke runs verify execution, not performance.
 | `next_id/default_capacity/single` | Sustained generation with the default 41/12/5/5 layout and production clock. Sequence exhaustion and clock waiting are included. |
 | `next_id/high_capacity/single` | One call at a time with a 31/22/5/5 layout and a recent custom epoch, using the same production clock. The much higher sequence capacity helps expose clock, state update, and API costs. |
 | `next_id/fixed_clock/single` | A constant clock callback at the epoch and 53 sequence bits isolate reservation costs from the OS clock. |
+| `try_next_id/fixed_clock/single` | Poll successfully in the same fixed tick. The call must return an ID. |
 | `next_ids/fixed_clock/batch_reuse/{1,8,32,100}` | One reservation into a preallocated buffer with the same fixed clock. Compare time per batch at equal sizes. |
 | `next_id/advancing_clock/single` | An atomic counter advances one millisecond on every read. Each call pays for the counter and starts a new tick. |
 | `try_reserve_ids/fixed_clock/100` | Reserve 100 IDs without a buffer and consume only the last one. This measures reservation cost, excluding materializing the batch. |
+| `stalled_clock/recover` | With `std`, the clock advances every second read. One ID fits per tick, forcing a brief wait and recovery under an active timeout. |
 | `stalled_clock/poll` | The current tick is full. Check that `try_next_id()` returns `Ok(None)` on every call. |
 | `stalled_clock/zero_timeout` | With `std`, an exhausted millisecond and zero wait budget must return `Error::WaitTimeout` on each call. |
 | `concurrent/{default_capacity,high_capacity}/{1,2,4,8,16}` | Shared-state generation using persistent worker threads. Each Criterion iteration represents 1,000 IDs per worker. |
@@ -38,6 +40,8 @@ run, append `--test` after `--`; smoke runs verify execution, not performance.
 | `next_ids/{default_capacity,high_capacity}/batch_reuse/*` | Batch reservation into a preallocated vector cleared before each call. |
 | `next_ids/{default_capacity,high_capacity}/singles_reuse/*` | Individual calls collected into an equally preallocated and cleared vector. |
 | `compose`, `decompose` | Assemble or unpack a single ID with the default bit layout. |
+| `id_range_at` | Calculate inclusive bounds for a Unix millisecond using the default layout. |
+| `decoding/full_width/*` | Decode the representation of `u64::MAX`, including the final checked digit. |
 | `encoding/*`, `decoding/*` | A cycle of eight values from zero through `u64::MAX`, including short and long encodings. Decoder inputs are prepared before timing. |
 
 Throughput cases require every generation call to succeed. The timeout case
@@ -76,20 +80,23 @@ those runs are not directly comparable to the production-clock `std` groups.
 ## Concurrent stress and tail latency
 
 The `std` integration test runs a small mixed workload in `cargo test`.
-A separate fixed-clock test starts eight workers together, drains a single
-16-bit sequence using `try_next_id()` and `try_reserve_ids(30)`, then checks all 65,536 IDs against
-the expected node and sequence. Run the configurable workload in release
-mode on an otherwise idle machine.
+The polling tests start eight workers together. Each worker alternates
+`try_next_id()` and `try_reserve_ids(30)`. A worker may advance the shared
+clock only after observing exhaustion of the same tick. After sorting, every
+ID is checked against its expected timestamp, node and sequence. Normal tests
+cover one and four ticks. The release stress case drains 64 ticks of 65,536 IDs
+each (4,194,304 total). Run the system-clock workloads separately so they do
+not compete with this test.
 
 ```sh
-cargo test --locked --release --test stress competing_polls_fill_exactly_one_tick
-cargo test --locked --release --test stress -- --ignored --nocapture
+cargo test --locked --release --test stress -- --ignored --exact stress_polls
+cargo test --locked --release --test stress -- --ignored --exact stress --nocapture
 SNOWFLAKE_THREADS=16 SNOWFLAKE_ROUNDS=5000 SNOWFLAKE_BATCH=63 SNOWFLAKE_HIGH_CAPACITY=1 \
-  cargo test --locked --release --test stress -- --ignored --nocapture
+  cargo test --locked --release --test stress -- --ignored --exact stress --nocapture
 SNOWFLAKE_THREADS=4 SNOWFLAKE_ROUNDS=500000 SNOWFLAKE_BATCH=0 \
-  cargo test --locked --release --features use-strong-cas --test stress -- --ignored --nocapture
+  cargo test --locked --release --features use-strong-cas --test stress -- --ignored --exact stress --nocapture
 SNOWFLAKE_THREADS=8 SNOWFLAKE_ROUNDS=100 SNOWFLAKE_BATCH=8191 \
-  cargo test --locked --release --test stress -- --ignored --nocapture
+  cargo test --locked --release --test stress -- --ignored --exact stress --nocapture
 ```
 
 | Setting | Default | Meaning |
@@ -199,3 +206,35 @@ single-ID speedup is established. Default-layout capacity remains 4,096 IDs/ms.
 Four separate release stress runs verified 16,233,600 IDs in total, with
 uniqueness checked independently in each run. These used the four configurable
 workloads above, including strong CAS and batches spanning multiple milliseconds.
+
+## Layout, wait and decoding comparison against 20a95d2
+
+These are local measurements of the default features on Apple M5 Max
+(aarch64 macOS, Rust 1.101.0). A is `20a95d2` with the new benchmark file.
+B includes cached layout fields, the wait-budget fix and the decoder changes.
+Each row uses separate release builds and the A1/B1/B2/A2 settings above.
+Times are nanoseconds per operation. The host was shared, power settings
+were uncontrolled and both pairs had to agree within 5%. The composition
+and Base36 rows required a repeat after drift in the first run.
+
+| Case | A1 | B1 | B2 | A2 | Change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `compose` | 1.1658 | 0.84182 | 0.84304 | 1.1653 | −27.7% |
+| `decompose` | 1.9237 | 1.6880 | 1.6973 | 1.9543 | −12.7% |
+| `stalled_clock/recover` | 47.042 | 42.116 | 40.571 | 48.688 | −13.6% |
+| `decoding/base36` | 5.2457 | 3.9004 | 3.8948 | 5.4888 | −27.4% |
+| `decoding/base58` | 4.9021 | 3.6699 | 3.6732 | 4.9632 | −25.6% |
+| `decoding/full_width/base36` | 8.7299 | 4.4890 | 4.5711 | 8.7018 | −48.0% |
+| `decoding/full_width/base58` | 6.9937 | 4.1550 | 4.2537 | 6.9926 | −39.9% |
+| `next_id/high_capacity/single` | 24.438 | 24.078 | 24.373 | 24.992 | −2.0% |
+| `next_ids/high_capacity/batch_reuse/100` | 28.150 | 28.293 | 28.445 | 28.001 | +1.0% |
+
+The two production-clock differences are within the drift tolerance. These
+runs do not establish a general increase in generation throughput. The recovery
+case measures one synthetic retry, not the duration of a real clock stall.
+
+The four system-clock stress workloads verified 16,233,600 IDs. Running
+`stress_polls` once with default features and once with `--features use-strong-cas`
+verified another 8,388,608 IDs across 128 simulated ticks. Uniqueness and
+ordering were checked independently in each run. Only the polling workloads
+require every sequence in every tick to be present.

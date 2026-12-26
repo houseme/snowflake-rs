@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Recheck an active clock wait timeout before publishing IDs when a clock callback returns late. Previously appended IDs remain valid.
+- Honor numeric display flags such as zero padding and width for `SnowflakeId` and `SnowflakeIdString`.
+
 ### Added
 
 - Add `Snowflake::try_reserve_ids(limit)` for buffer-free, single-tick batches. The returned iterator owns the reservation and can be shorter than requested.
@@ -17,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Validate and cache the wire layout at construction for repeated composition and decomposition.
+- Skip redundant overflow checks for the safe prefix of Base36 and Base58 values. Keep checked arithmetic for longer inputs, including zero-padded keys.
 - Store the last reserved ID directly in the shared atomic and use one reservation loop for single and batch calls. The ID layout and wire encodings are unchanged.
 - Skip monotonic clock reads for zero wait timeouts. Use the positional encoder for binary and hexadecimal strings.
 

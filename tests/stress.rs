@@ -2,7 +2,8 @@
 #![cfg(all(feature = "std", not(loom)))]
 
 use snowflake_me::Snowflake;
-use std::sync::Barrier;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -115,13 +116,15 @@ fn mixed_concurrent_reservations() {
     exercise(4, 128, 63, true);
 }
 
-#[test]
-fn competing_polls_fill_exactly_one_tick() {
+fn exercise_polls(ticks: usize) {
+    const PER_TICK: usize = 1 << 16;
+    let tick = Arc::new(AtomicI64::new(1));
+    let clock = tick.clone();
     let sf = Snowflake::builder()
         .machine_id(&|| Ok(7))
         .data_center_id(&|| Ok(3))
         .start_time(0)
-        .clock_source(|| 1)
+        .clock_source(move || clock.load(Ordering::Relaxed))
         .wait_timeout(Duration::ZERO)
         .bit_len_sequence(16)
         .bit_len_time(37)
@@ -134,10 +137,24 @@ fn competing_polls_fill_exactly_one_tick() {
                 scope.spawn(|| {
                     let mut local = Vec::new();
                     ready.wait();
-                    while let Some(id) = sf.try_next_id().unwrap() {
-                        local.push(id);
-                        local.extend(sf.try_reserve_ids(30).unwrap());
-                        assert!(local.len() <= 1 << 16);
+                    loop {
+                        let observed = tick.load(Ordering::Relaxed);
+                        if let Some(id) = sf.try_next_id().unwrap() {
+                            local.push(id);
+                            local.extend(sf.try_reserve_ids(30).unwrap());
+                            assert!(local.len() <= ticks * PER_TICK);
+                        } else if observed == ticks as i64 {
+                            break;
+                        } else {
+                            // Only advance a tick we observed before polling. A stale
+                            // worker must not skip capacity in a newer millisecond.
+                            let _ = tick.compare_exchange(
+                                observed,
+                                observed + 1,
+                                Ordering::Relaxed,
+                                Ordering::Relaxed,
+                            );
+                        }
                     }
                     assert!(local.is_sorted());
                     local
@@ -150,10 +167,28 @@ fn competing_polls_fill_exactly_one_tick() {
             .collect::<Vec<_>>()
     });
     ids.sort_unstable();
-    assert_eq!(ids.len(), 1 << 16);
-    for (seq, id) in ids.into_iter().enumerate() {
-        assert_eq!(id, sf.compose(1, 3, 7, seq as u64).unwrap());
+    assert_eq!(ids.len(), ticks * PER_TICK);
+    for (i, id) in ids.into_iter().enumerate() {
+        let time = (1 + i / PER_TICK) as u64;
+        let seq = (i % PER_TICK) as u64;
+        assert_eq!(id, sf.compose(time, 3, 7, seq).unwrap());
     }
+}
+
+#[test]
+fn competing_polls_fill_exactly_one_tick() {
+    exercise_polls(1);
+}
+
+#[test]
+fn competing_polls_fill_every_tick() {
+    exercise_polls(4);
+}
+
+#[test]
+#[ignore = "4,194,304 IDs across 64 manually advanced ticks"]
+fn stress_polls() {
+    exercise_polls(64);
 }
 
 #[test]
