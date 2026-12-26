@@ -7,6 +7,7 @@ fuzz_target!(|data: &[u8]| {
         let id = u64::from_be_bytes(data[..8].try_into().unwrap());
         let typed = SnowflakeId::new(id);
         assert_eq!(SnowflakeId::from_base32(&typed.base32()).unwrap(), typed);
+        assert_eq!(SnowflakeId::from_base36(&typed.base36()).unwrap(), typed);
         assert_eq!(SnowflakeId::from_base58(&typed.base58()).unwrap(), typed);
         assert_eq!(SnowflakeId::from_base64(&typed.base64()).unwrap(), typed);
         assert_eq!(u64::from_str_radix(&typed.base36(), 36).unwrap(), id);

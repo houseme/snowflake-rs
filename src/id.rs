@@ -38,7 +38,7 @@ const fn decode_lookup(alphabet: &[u8]) -> [u8; 256] {
 ///
 /// This newtype provides encoding methods and standard trait implementations
 /// for ergonomic use of Snowflake IDs throughout your application.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SnowflakeId(u64);
 
 impl SnowflakeId {
@@ -170,18 +170,38 @@ impl SnowflakeId {
         if s.is_empty() {
             return Err(Error::ParseIdFailed("encoded ID must not be empty".into()));
         }
-        let mut result = 0u64;
-        for byte in s.bytes() {
-            let value = lookup[byte as usize];
-            if value == 255 {
-                return Err(Error::ParseIdFailed(format!(
-                    "invalid character in encoded ID: {:?}",
-                    char::from(byte)
-                )));
+        #[cold]
+        fn invalid_digit(byte: u8) -> Error {
+            Error::ParseIdFailed(format!(
+                "invalid character in encoded ID: {:?}",
+                char::from(byte)
+            ))
+        }
+
+        let digit = |byte: u8| match lookup[byte as usize] {
+            u8::MAX => Err(invalid_digit(byte)),
+            value => Ok(u64::from(value)),
+        };
+        // Every prefix shorter than the maximum u64 representation fits.
+        // Keep checking the suffix, including inputs padded with leading zeros.
+        // For powers of two the checked multiply is already a shift and test.
+        let safe_len = const {
+            if BASE.is_power_of_two() {
+                0
+            } else {
+                u64::MAX.ilog(BASE) as usize
             }
+        };
+        let (prefix, suffix) = s.as_bytes().split_at(s.len().min(safe_len));
+        let mut result = 0u64;
+        for &byte in prefix {
+            result = result * BASE + digit(byte)?;
+        }
+        for &byte in suffix {
+            let value = digit(byte)?;
             result = result
                 .checked_mul(BASE)
-                .and_then(|r| r.checked_add(u64::from(value)))
+                .and_then(|r| r.checked_add(value))
                 .ok_or_else(|| Error::ParseIdFailed("encoded value overflowed u64".into()))?;
         }
         Ok(Self(result))
@@ -216,7 +236,7 @@ impl SnowflakeId {
 
 impl fmt::Display for SnowflakeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+        self.0.fmt(f)
     }
 }
 
@@ -243,18 +263,6 @@ impl Deref for SnowflakeId {
 
     fn deref(&self) -> &u64 {
         &self.0
-    }
-}
-
-impl Ord for SnowflakeId {
-    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        self.0.cmp(&other.0)
-    }
-}
-
-impl PartialOrd for SnowflakeId {
-    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
-        Some(self.cmp(other))
     }
 }
 
@@ -375,6 +383,6 @@ impl<'de> serde::Deserialize<'de> for SnowflakeIdString {
 #[cfg(feature = "serde")]
 impl fmt::Display for SnowflakeIdString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+        self.0.fmt(f)
     }
 }

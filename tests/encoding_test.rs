@@ -129,6 +129,30 @@ fn positional_decoders_reject_empty_invalid_and_overflowing_inputs() {
 }
 
 #[test]
+fn checked_suffix_accepts_padded_maxima_and_rejects_overflow() {
+    for (decode, zero, max, overflow) in [
+        (
+            SnowflakeId::from_base32 as fn(&str) -> _,
+            "y",
+            "x999999999999",
+            "oyyyyyyyyyyyy",
+        ),
+        (
+            SnowflakeId::from_base36,
+            "0",
+            "3w5e11264sgsf",
+            "3w5e11264sgsg",
+        ),
+        (SnowflakeId::from_base58, "1", "JPwcyDCgEup", "JPwcyDCgEuq"),
+    ] {
+        let padding = zero.repeat(1024);
+        assert_eq!(decode(&format!("{padding}{max}")).unwrap(), u64::MAX);
+        assert!(decode(&format!("{padding}{overflow}")).is_err());
+        assert!(decode(&format!("{padding}🙂")).is_err());
+    }
+}
+
+#[test]
 fn positional_decoders_preserve_leading_zero_compatibility() {
     assert_eq!(SnowflakeId::from_base32("yyyy").unwrap().as_u64(), 0);
     assert_eq!(SnowflakeId::from_base58("1111").unwrap().as_u64(), 0);
@@ -174,6 +198,9 @@ proptest! {
     #[test]
     fn encodings_roundtrip_entire_u64_range(raw in any::<u64>()) {
         let id = SnowflakeId::new(raw);
+        prop_assert_eq!(format!("{id:+023}"), format!("{raw:+023}"));
+        #[cfg(feature = "serde")]
+        prop_assert_eq!(format!("{:>22}", snowflake_me::SnowflakeIdString(id)), format!("{raw:>22}"));
         prop_assert_eq!(id.hex(), format!("{raw:x}"));
         prop_assert_eq!(id.base2(), format!("{raw:b}"));
         prop_assert_eq!(id.string().parse::<SnowflakeId>().unwrap(), id);
