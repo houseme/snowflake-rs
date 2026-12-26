@@ -287,6 +287,7 @@ fn last_representable_clock_reading_exhausts_even_with_time_bits_left() {
             ]
         );
         let before = reads.load(Ordering::Relaxed);
+        assert!(matches!(sf.try_next_id(), Err(Error::OverTimeLimit)));
         assert!(matches!(sf.clone().next_id(), Err(Error::OverTimeLimit)));
         assert_eq!(reads.load(Ordering::Relaxed), before);
         // The wire layout itself can still represent larger elapsed values.
@@ -444,4 +445,72 @@ fn batch_wait_timeout_budget_is_shared_after_a_chunk_completes() {
     if let Some(id) = output.first() {
         assert_eq!(sf.decompose(*id).time, 101);
     }
+}
+
+#[test]
+fn polling_does_not_wait_or_consume_ids_on_rollback_or_exhaustion() {
+    let now = Arc::new(AtomicI64::new(1_010));
+    let clock = now.clone();
+    let reads = AtomicUsize::new(0);
+    let sf = Snowflake::builder()
+        .machine_id(&|| Ok(3))
+        .data_center_id(&|| Ok(2))
+        .start_time(1_000)
+        .bit_len_time(52)
+        .bit_len_sequence(1)
+        .max_clock_drift_ms(2)
+        .clock_source(move || {
+            assert!(
+                reads.fetch_add(1, Ordering::Relaxed) < 32,
+                "poll waited for the clock"
+            );
+            clock.load(Ordering::Relaxed)
+        })
+        .finalize()
+        .unwrap();
+    assert_eq!(
+        sf.try_next_id().unwrap(),
+        Some(sf.compose(10, 2, 3, 0).unwrap())
+    );
+    now.store(1_008, Ordering::Relaxed);
+    assert_eq!(sf.clone().try_next_id().unwrap(), None);
+    now.store(1_007, Ordering::Relaxed);
+    assert!(matches!(
+        sf.try_next_id(),
+        Err(Error::ClockDriftExceeded {
+            drift_ms: 3,
+            max_ms: 2
+        })
+    ));
+    now.store(1_010, Ordering::Relaxed);
+    assert_eq!(sf.next_id().unwrap(), sf.compose(10, 2, 3, 1).unwrap());
+    assert_eq!(sf.try_next_id().unwrap(), None);
+    now.store(1_011, Ordering::Relaxed);
+    assert_eq!(
+        sf.try_next_id().unwrap(),
+        Some(sf.compose(11, 2, 3, 0).unwrap())
+    );
+}
+
+#[test]
+fn polling_respects_error_and_last_timestamp_strategies() {
+    let now = Arc::new(AtomicI64::new(1_010));
+    let strict = generator(now.clone(), ClockDriftStrategy::Error);
+    let reuse = generator(now.clone(), ClockDriftStrategy::LastTimestamp);
+    strict.next_id().unwrap();
+    let first = reuse.next_id().unwrap();
+    now.store(1_009, Ordering::Relaxed);
+    assert!(matches!(
+        strict.try_next_id(),
+        Err(Error::ClockDrift {
+            last_time: 10,
+            current_time: 9
+        })
+    ));
+    assert_eq!(reuse.try_next_id().unwrap().unwrap(), first.as_u64() + 1);
+    now.store(999, Ordering::Relaxed);
+    assert!(matches!(
+        strict.try_next_id(),
+        Err(Error::BeforeEpoch { .. })
+    ));
 }

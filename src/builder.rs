@@ -322,7 +322,7 @@ impl<'a> Builder<'a> {
             start_time,
             node_bits,
             sequence_mask,
-            last_state: (last_time << self.bit_len_sequence) | sequence_mask,
+            last_id: (last_time << (63 - self.bit_len_time)) | node_bits | sequence_mask,
             bit_len_time: self.bit_len_time,
             bit_len_sequence: self.bit_len_sequence,
             bit_len_data_center_id: self.bit_len_data_center_id,
@@ -342,7 +342,7 @@ impl<'a> Builder<'a> {
             bit_len_sequence = self.bit_len_sequence,
             "snowflake generator initialized"
         );
-        Ok(Snowflake::new_inner(shared))
+        Ok(Snowflake(shared))
     }
 }
 

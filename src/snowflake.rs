@@ -17,6 +17,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::Range;
 
 /// Shared state and configuration for the [`Snowflake`] generator.
 ///
@@ -26,7 +27,7 @@ use alloc::vec::Vec;
 #[repr(align(64))]
 pub(crate) struct SharedSnowflake {
     // Hot path — written by every next_id() call
-    /// Atomic state packing `elapsed_time` (high bits) and `sequence` (low bits).
+    /// Last issued wire ID, or `u64::MAX` before the first reservation.
     pub(crate) state: AtomicU64,
 
     // Immutable layout and clock configuration.
@@ -36,8 +37,8 @@ pub(crate) struct SharedSnowflake {
     pub(crate) node_bits: u64,
     /// Largest sequence within one millisecond.
     pub(crate) sequence_mask: u64,
-    /// Last packed state reachable by both the clock and the time field.
-    pub(crate) last_state: u64,
+    /// Last ID reachable by both the clock and the time field.
+    pub(crate) last_id: u64,
     /// Bit length of the timestamp section.
     pub(crate) bit_len_time: u8,
     /// Bit length of the sequence number section.
@@ -60,6 +61,7 @@ pub(crate) struct SharedSnowflake {
 /// A high-performance, distributed, unique ID generator.
 ///
 /// Instances can be safely cloned and shared across threads (cloning is a cheap `Arc` increment).
+#[derive(Clone)]
 pub struct Snowflake(pub(crate) Arc<SharedSnowflake>);
 
 impl Snowflake {
@@ -77,10 +79,6 @@ impl Snowflake {
     #[must_use]
     pub fn builder<'a>() -> Builder<'a> {
         Builder::new()
-    }
-
-    pub(crate) fn new_inner(shared: Arc<SharedSnowflake>) -> Self {
-        Self(shared)
     }
 
     /// Atomically update the packed state, retaining a racing writer's state
@@ -112,34 +110,23 @@ impl Snowflake {
     /// configured strategy. With `std`, a configured wait timeout returns
     /// `Error::WaitTimeout` if the clock does not recover within the budget.
     pub fn next_id(&self) -> Result<SnowflakeId, Error> {
-        let mut state = self.0.state.load(Ordering::Relaxed);
-        let mask = self.0.sequence_mask;
-        let tick_end = state | mask;
-        let mut sample = None;
+        let ids = self.reserve(1, Some(&mut WaitBudget::default()))?;
+        Ok(SnowflakeId::new(ids.start))
+    }
 
-        // This guard also excludes the uninitialized sentinel, the terminal
-        // state and layouts without sequence bits.
-        if state < tick_end {
-            let timestamp = self.timestamp();
-            let time = state >> self.0.bit_len_sequence;
-            // The builder limits published times to the signed clock range.
-            if timestamp == self.0.start_time + time as i64 {
-                // Published states only advance, so a failed CAS below the
-                // same upper bound still belongs to the sampled millisecond.
-                while state < tick_end {
-                    let next = state + 1;
-                    match self.cas(state, next) {
-                        Ok(_) => return Ok(self.reservation(time, next & mask, 1).first_id),
-                        Err(actual) => state = actual,
-                    }
-                }
-            } else {
-                // Do not skip a rollback or a new tick by sampling twice.
-                sample = Some(timestamp);
-            }
-        }
-        let reservation = self.reserve(1, &mut WaitBudget::default(), state, sample)?;
-        Ok(reservation.first_id)
+    /// Attempt to generate one ID without waiting for the clock.
+    ///
+    /// Returns `Ok(None)` without consuming a sequence when the current tick
+    /// is full or [`ClockDriftStrategy::Wait`] would pause. Retry after the
+    /// clock advances. This also works without `std`. A custom clock can still
+    /// block, and competing writers can cause CAS retries.
+    ///
+    /// # Errors
+    ///
+    /// The same clock and time-limit errors as [`Self::next_id`] apply.
+    /// This method ignores the wait timeout and never starts a timer.
+    pub fn try_next_id(&self) -> Result<Option<SnowflakeId>, Error> {
+        Ok(self.reserve(1, None)?.next().map(SnowflakeId::new))
     }
 
     /// Generate multiple unique IDs in a single call.
@@ -203,176 +190,144 @@ impl Snowflake {
         // Reserve before claiming sequences, so allocation cannot fail between
         // claiming a chunk and appending its IDs.
         output.reserve(count);
-        let mut remaining = count;
+        let mut remaining = count as u64;
         let mut wait = WaitBudget::default();
         while remaining != 0 {
-            let state = self.0.state.load(Ordering::Relaxed);
-            let reservation = self.reserve(remaining, &mut wait, state, None)?;
-            // One reservation never crosses a sequence boundary. Its IDs are
-            // consecutive and the exclusive end fits because bit 63 is clear.
-            let start = reservation.first_id.as_u64();
-            output.extend((start..start + reservation.count).map(SnowflakeId::new));
-            remaining -= reservation.count as usize;
+            let ids = self.reserve(remaining, Some(&mut wait))?;
+            remaining -= ids.end - ids.start;
+            output.extend(ids.map(SnowflakeId::new));
         }
         Ok(())
     }
 
-    fn timestamp(&self) -> i64 {
-        self.0
-            .clock_source
-            .as_ref()
-            .map_or_else(time::current_millis, |clock| clock())
-    }
-
-    /// Handle batch ranges, clock transitions, exhaustion and drift.
-    fn reserve(
-        &self,
-        count: usize,
-        wait: &mut WaitBudget,
-        mut current_state: u64,
-        mut sample: Option<i64>,
-    ) -> Result<Reservation, Error> {
-        let sequence_mask = self.0.sequence_mask;
-        let time_max = self.0.last_state >> self.0.bit_len_sequence;
+    /// Claim up to `count` consecutive wire IDs in a single tick. Only a
+    /// caller without a wait budget can receive an empty range.
+    // Specialize the single-ID path for count = 1 and polling for no wait budget.
+    #[inline(always)]
+    fn reserve(&self, count: u64, mut wait: Option<&mut WaitBudget>) -> Result<Range<u64>, Error> {
+        let shared = &self.0;
+        let shift = 63 - shared.bit_len_time;
+        let mask = shared.sequence_mask;
         let mut observed_drift = false;
         let mut observed_exhaustion = false;
+        let mut state = shared.state.load(Ordering::Relaxed);
 
         'read_clock: loop {
-            wait.check_timeout(&self.0)?;
-            // No valid packed state uses bit 63. The sentinel lets the first
-            // reservation use timestamp zero and sequence zero, even when the
-            // sequence field has zero bits.
-            let initialized = current_state != u64::MAX;
-            let last_time = if initialized {
-                current_state >> self.0.bit_len_sequence
-            } else {
-                0
-            };
-            // Once the last representable sequence is consumed, no clock
-            // recovery can make another ID valid, including after rollback.
-            if initialized && current_state >= self.0.last_state {
+            if let Some(budget) = &wait {
+                budget.check_timeout(shared)?;
+            }
+            if state == shared.last_id {
                 #[cfg(feature = "metrics")]
                 metrics::counter!("snowflake_sequence_exhaustion_total").increment(1);
                 return Err(Error::OverTimeLimit);
             }
-            let timestamp = sample.take().unwrap_or_else(|| self.timestamp());
-            let elapsed = i128::from(timestamp) - i128::from(self.0.start_time);
-            if elapsed > i128::from(time_max) {
-                return Err(Error::OverTimeLimit);
-            }
 
-            let next_time = if elapsed < i128::from(last_time) {
+            // Bit 63 is clear in every valid ID, including the final ID.
+            let initialized = state != u64::MAX;
+            let last_time = if initialized { state >> shift } else { 0 };
+            // The builder caps the last reachable timestamp at i64::MAX.
+            let last_timestamp = shared.start_time + last_time as i64;
+            let timestamp = shared
+                .clock_source
+                .as_ref()
+                .map_or_else(time::current_millis, |clock| clock());
+            let reuse_tick = if timestamp < last_timestamp {
                 if !observed_drift {
                     #[cfg(feature = "metrics")]
                     metrics::counter!("snowflake_clock_drift_events_total").increment(1);
                     #[cfg(feature = "tracing")]
-                    tracing::warn!(last_time, timestamp, strategy = ?self.0.clock_drift_strategy, "clock drift detected");
+                    tracing::warn!(last_time, timestamp, strategy = ?shared.clock_drift_strategy, "clock drift detected");
                     observed_drift = true;
                 }
-                match self.0.clock_drift_strategy {
+                match shared.clock_drift_strategy {
                     ClockDriftStrategy::Wait => {
-                        if let Some(max_ms) = self.0.max_clock_drift_ms {
-                            let drift = i128::from(last_time) - elapsed;
-                            if drift > i128::from(max_ms) {
-                                return Err(Error::ClockDriftExceeded {
-                                    drift_ms: drift.min(i128::from(u64::MAX)) as u64,
-                                    max_ms,
-                                });
-                            }
+                        let drift_ms = last_timestamp.abs_diff(timestamp);
+                        if let Some(max_ms) = shared.max_clock_drift_ms
+                            && drift_ms > max_ms as u64
+                        {
+                            return Err(Error::ClockDriftExceeded { drift_ms, max_ms });
                         }
-                        wait.pause(&self.0)?;
-                        current_state = self.0.state.load(Ordering::Relaxed);
-                        continue;
+                        false
                     }
-                    ClockDriftStrategy::Error => {
-                        if elapsed < 0 {
-                            return Err(Error::BeforeEpoch {
-                                timestamp,
-                                start_time: self.0.start_time,
-                            });
-                        }
-                        return Err(Error::ClockDrift {
-                            last_time,
-                            current_time: elapsed as u64,
+                    ClockDriftStrategy::LastTimestamp if initialized => true,
+                    _ if timestamp < shared.start_time => {
+                        return Err(Error::BeforeEpoch {
+                            timestamp,
+                            start_time: shared.start_time,
                         });
                     }
-                    ClockDriftStrategy::LastTimestamp => {
-                        if !initialized {
-                            return Err(Error::BeforeEpoch {
-                                timestamp,
-                                start_time: self.0.start_time,
-                            });
-                        }
-                        last_time
+                    _ => {
+                        return Err(Error::ClockDrift {
+                            last_time,
+                            current_time: timestamp.abs_diff(shared.start_time),
+                        });
                     }
                 }
             } else {
-                elapsed as u64
+                initialized && timestamp == last_timestamp
             };
 
-            let mut first_sequence = if initialized && next_time == last_time {
-                (current_state & sequence_mask) + 1
+            let mut first = if reuse_tick && state & mask != mask {
+                state + 1
+            } else if timestamp > last_timestamp || (!initialized && timestamp == last_timestamp) {
+                let elapsed = timestamp.abs_diff(shared.start_time);
+                if elapsed > shared.last_id >> shift {
+                    return Err(Error::OverTimeLimit);
+                }
+                (elapsed << shift) | shared.node_bits
             } else {
-                0
-            };
-            if first_sequence > sequence_mask {
-                if !observed_exhaustion {
+                if reuse_tick && !observed_exhaustion {
                     #[cfg(feature = "metrics")]
                     metrics::counter!("snowflake_sequence_exhaustion_total").increment(1);
                     #[cfg(feature = "tracing")]
                     tracing::debug!("sequence exhausted, waiting for next millisecond");
                     observed_exhaustion = true;
                 }
-                wait.pause(&self.0)?;
-                current_state = self.0.state.load(Ordering::Relaxed);
-                continue;
-            }
-            let packed_time = next_time << self.0.bit_len_sequence;
-            let reserved = loop {
-                let reserved = (count as u64).min(sequence_mask - first_sequence + 1);
-                let new_state = packed_time | (first_sequence + reserved - 1);
-                let Err(actual) = self.cas(current_state, new_state) else {
-                    break reserved;
+                let Some(budget) = &mut wait else {
+                    return Ok(0..0);
                 };
-                current_state = actual;
-                // A competing reservation in our sampled millisecond only
-                // changes the available suffix. Never carry a sample across
-                // a clock boundary, an exhausted sequence or the sentinel.
-                if actual & !sequence_mask != packed_time || actual & sequence_mask == sequence_mask
-                {
+                budget.pause(shared)?;
+                state = shared.state.load(Ordering::Relaxed);
+                continue;
+            };
+            let tick_end = first | mask;
+            loop {
+                // The offset folds to zero for single IDs. Bit 63 stays clear,
+                // so the exclusive end of the returned range always fits.
+                let last = first + (count - 1).min(tick_end - first);
+                match self.cas(state, last) {
+                    Ok(_) => {
+                        #[cfg(feature = "metrics")]
+                        {
+                            metrics::counter!("snowflake_ids_generated_total")
+                                .increment(last - first + 1);
+                            let utilization = if mask == 0 {
+                                1.0
+                            } else {
+                                (last & mask) as f64 / mask as f64
+                            };
+                            metrics::gauge!("snowflake_sequence_utilization").set(utilization);
+                        }
+                        #[cfg(feature = "tracing")]
+                        tracing::trace!(
+                            time = first >> shift,
+                            count = last - first + 1,
+                            "snowflake ids generated"
+                        );
+                        return Ok(first..last + 1);
+                    }
+                    Err(actual) => state = actual,
+                }
+                // Only a competing writer in the same tick can leave a
+                // usable suffix. Resample across transitions and exhaustion.
+                if (state | mask) != tick_end || state == tick_end {
                     continue 'read_clock;
                 }
-                wait.check_timeout(&self.0)?;
-                first_sequence = (actual & sequence_mask) + 1;
-            };
-            return Ok(self.reservation(next_time, first_sequence, reserved));
-        }
-    }
-
-    /// Assemble and report a successfully committed range exactly once.
-    fn reservation(&self, next_time: u64, first_sequence: u64, reserved: u64) -> Reservation {
-        #[cfg(feature = "metrics")]
-        {
-            let sequence_mask = self.0.sequence_mask;
-            metrics::counter!("snowflake_ids_generated_total").increment(reserved);
-            let utilization = if sequence_mask == 0 {
-                1.0
-            } else {
-                (first_sequence + reserved - 1) as f64 / sequence_mask as f64
-            };
-            metrics::gauge!("snowflake_sequence_utilization").set(utilization);
-        }
-        #[cfg(feature = "tracing")]
-        tracing::trace!(
-            time = next_time,
-            count = reserved,
-            "snowflake ids generated"
-        );
-        let first_id =
-            (next_time << (63 - self.0.bit_len_time)) | self.0.node_bits | first_sequence;
-        Reservation {
-            first_id: SnowflakeId::new(first_id),
-            count: reserved,
+                if let Some(budget) = &wait {
+                    budget.check_timeout(shared)?;
+                }
+                first = state + 1;
+            }
         }
     }
 
@@ -449,19 +404,8 @@ impl Default for Snowflake {
     }
 }
 
-impl Clone for Snowflake {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
-
 /// Nanoseconds per millisecond, used to convert elapsed milliseconds to nanoseconds.
 const NANOS_PER_MILLI: u64 = 1_000_000;
-
-struct Reservation {
-    first_id: SnowflakeId,
-    count: u64,
-}
 
 #[derive(Default)]
 struct WaitBudget {
@@ -481,12 +425,14 @@ impl WaitBudget {
         Ok(())
     }
 
-    fn pause(&mut self, shared: &SharedSnowflake) -> Result<(), Error> {
+    fn pause(&mut self, _shared: &SharedSnowflake) -> Result<(), Error> {
         #[cfg(feature = "std")]
-        if shared.wait_timeout.is_some() && self.started.is_none() {
-            self.started = Some(std::time::Instant::now());
+        if let Some(timeout) = _shared.wait_timeout {
+            if timeout.is_zero() {
+                return Err(Error::WaitTimeout);
+            }
+            self.started.get_or_insert_with(std::time::Instant::now);
         }
-        self.check_timeout(shared)?;
         if self.spins < 64 {
             self.spins += 1;
             core::hint::spin_loop();

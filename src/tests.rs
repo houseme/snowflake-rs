@@ -165,25 +165,18 @@ fn generator_and_error_are_send_sync() {
     assert_send_sync::<Snowflake>();
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn test_over_time_limit() -> Result<(), BoxDynError> {
-    let bit_len_time = 30;
     let sf = Snowflake::builder()
-        .bit_len_time(bit_len_time)
+        .start_time(0)
+        .clock_source(|| 1 << 30)
+        .bit_len_time(30)
         .bit_len_sequence(10)
         .bit_len_data_center_id(10)
         .bit_len_machine_id(13)
         .machine_id(&|| Ok(1))
         .data_center_id(&|| Ok(1))
         .finalize()?;
-
-    // Manually set the state to be over the time limit
-    let time_max = 1u64 << bit_len_time;
-    let time_shift = sf.0.bit_len_sequence;
-    let state_over_limit = time_max << time_shift;
-    sf.0.state.store(state_over_limit, Ordering::Relaxed);
-
     assert!(matches!(sf.next_id(), Err(Error::OverTimeLimit)));
     Ok(())
 }
@@ -324,96 +317,6 @@ fn test_serde_decomposed_snowflake() {
 }
 
 // --- Clock drift tests ---
-
-#[cfg(feature = "std")]
-#[test]
-fn test_clock_drift_error_strategy() -> Result<(), BoxDynError> {
-    let sf = Snowflake::builder()
-        .clock_drift_strategy(ClockDriftStrategy::Error)
-        .machine_id(&|| Ok(1))
-        .data_center_id(&|| Ok(1))
-        .finalize()?;
-
-    // Generate one ID to establish a baseline time
-    let _id = sf.next_id()?;
-
-    // Read current elapsed time and set state to a time far ahead of it
-    let time_shift = sf.0.bit_len_sequence;
-    let current_elapsed = crate::time::current_millis() - sf.0.start_time;
-    let future_time = (current_elapsed as u64) + 100_000; // 100 seconds in the future
-    sf.0.state
-        .store(future_time << time_shift, Ordering::Relaxed);
-
-    // Now next_id should detect clock drift and return Error::ClockDrift
-    let result = sf.next_id();
-    assert!(matches!(result, Err(Error::ClockDrift { .. })));
-
-    Ok(())
-}
-
-#[cfg(feature = "std")]
-#[test]
-fn test_clock_drift_last_timestamp_strategy() -> Result<(), BoxDynError> {
-    let sf = Snowflake::builder()
-        .clock_drift_strategy(ClockDriftStrategy::LastTimestamp)
-        .machine_id(&|| Ok(1))
-        .data_center_id(&|| Ok(1))
-        .finalize()?;
-
-    // Generate one ID to establish a baseline
-    let _id = sf.next_id()?;
-
-    // Read current elapsed time and set state to a time far ahead of it
-    let time_shift = sf.0.bit_len_sequence;
-    let current_elapsed = crate::time::current_millis() - sf.0.start_time;
-    let future_time = (current_elapsed as u64) + 100_000;
-    sf.0.state
-        .store(future_time << time_shift, Ordering::Relaxed);
-
-    // With LastTimestamp strategy, should still generate IDs using the old timestamp
-    let id1 = sf.next_id()?;
-    let id2 = sf.next_id()?;
-    assert!(id2 > id1, "IDs should be monotonically increasing");
-
-    // Decompose and verify the time matches the "last known" timestamp
-    let parts = sf.decompose(id1);
-    assert_eq!(parts.time, future_time);
-
-    Ok(())
-}
-
-#[cfg(feature = "std")]
-#[test]
-fn test_clock_drift_exceeded() -> Result<(), BoxDynError> {
-    let sf = Snowflake::builder()
-        .clock_drift_strategy(ClockDriftStrategy::Wait)
-        .max_clock_drift_ms(50)
-        .machine_id(&|| Ok(1))
-        .data_center_id(&|| Ok(1))
-        .finalize()?;
-
-    // Generate one ID to establish a baseline
-    let _id = sf.next_id()?;
-
-    // Read current elapsed time and set state to a time far ahead (drift > 50ms)
-    let time_shift = sf.0.bit_len_sequence;
-    let current_elapsed = crate::time::current_millis() - sf.0.start_time;
-    let future_time = (current_elapsed as u64) + 100_000; // 100 seconds >> 50ms
-    sf.0.state
-        .store(future_time << time_shift, Ordering::Relaxed);
-
-    // Should return ClockDriftExceeded since drift (100s) >> max (50ms)
-    let result = sf.next_id();
-    assert!(matches!(
-        result,
-        Err(Error::ClockDriftExceeded {
-            drift_ms: _,
-            max_ms: 50
-        })
-    ));
-
-    Ok(())
-}
 
 #[cfg(feature = "std")]
 #[test]

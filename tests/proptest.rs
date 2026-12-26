@@ -1,7 +1,9 @@
 #![allow(missing_docs)]
 
 use proptest::prelude::*;
-use snowflake_me::{DecomposedSnowflake, Snowflake};
+use snowflake_me::{ClockDriftStrategy, DecomposedSnowflake, Error, Snowflake};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 proptest! {
     #[test]
@@ -48,6 +50,60 @@ proptest! {
                 (parts.time, parts.data_center_id, parts.machine_id, parts.sequence),
                 (time, u64::from(dc), u64::from(machine), seq as u64)
             );
+        }
+    }
+
+    #[test]
+    fn polling_matches_a_clock_and_sequence_model(
+        seq_bits in 0u8..=5,
+        ticks in prop::collection::vec(-2i64..=15, 1..100),
+    ) {
+        for strategy in [ClockDriftStrategy::Wait, ClockDriftStrategy::LastTimestamp, ClockDriftStrategy::Error] {
+            let now = Arc::new(AtomicI64::new(0));
+            let clock = now.clone();
+            let sf = Snowflake::builder()
+                .start_time(0)
+                .clock_source(move || clock.load(Ordering::Relaxed))
+                .machine_id(&|| Ok(7))
+                .data_center_id(&|| Ok(3))
+                .bit_len_time(53 - seq_bits)
+                .bit_len_sequence(seq_bits)
+                .clock_drift_strategy(strategy)
+                .finalize().unwrap();
+            let mut last = None;
+            let mut sequence = 0;
+            for &tick in &ticks {
+                now.store(tick, Ordering::Relaxed);
+                let result = sf.try_next_id();
+                if tick < last.unwrap_or(0) {
+                    match strategy {
+                        ClockDriftStrategy::Wait => {
+                            prop_assert_eq!(result.unwrap(), None);
+                            continue;
+                        }
+                        _ if tick < 0 && (last.is_none() || strategy == ClockDriftStrategy::Error) => {
+                            prop_assert!(matches!(result, Err(Error::BeforeEpoch { .. })), "before epoch");
+                            continue;
+                        }
+                        ClockDriftStrategy::Error => {
+                            prop_assert!(matches!(result, Err(Error::ClockDrift { .. })), "rollback");
+                            continue;
+                        }
+                        ClockDriftStrategy::LastTimestamp => {}
+                    }
+                } else if Some(tick) != last {
+                    last = Some(tick);
+                    sequence = 0;
+                }
+                let expected = if sequence == 1 << seq_bits {
+                    None
+                } else {
+                    let id = sf.compose(last.unwrap() as u64, 3, 7, sequence).unwrap();
+                    sequence += 1;
+                    Some(id)
+                };
+                prop_assert_eq!(result.unwrap(), expected);
+            }
         }
     }
 

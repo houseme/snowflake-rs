@@ -55,7 +55,8 @@
 //! [`Snowflake`] is safe to `Clone` and share across threads. Cloning is a cheap `Arc`
 //! increment — all clones share the same internal state. The [`next_id`](Snowflake::next_id)
 //! method is safe to call concurrently from any number of threads. State reservation
-//! uses atomic operations; clock recovery and sequence exhaustion can make calls wait.
+//! uses atomic operations. To handle clock waits in the caller, use
+//! [`Snowflake::try_next_id`], which returns `Ok(None)` when a wait is needed.
 //!
 //! Use one generator (or its clones) per `(data_center_id, machine_id)` pair.
 //! Independently constructed generators do not share state, including instances made

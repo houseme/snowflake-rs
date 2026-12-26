@@ -273,6 +273,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `std` 下可以用 `wait_timeout(Duration)`，通过单调时钟限制单次生成调用中的等待期间。等待期限与允许的墙上时钟回拨幅度是两个独立限制。超时返回 `Error::WaitTimeout`；无法按配置策略处理的 epoch 之前时间返回 `Error::BeforeEpoch`。
 
+**自行安排重试（未发布）**。在 `std` 和 `no_std` 下均可调用 `sf.try_next_id()?`。成功返回 `Some(id)`，序列耗尽或回拨策略要求等待时返回 `None`，不消耗 ID，也不启动超时计时。调用方可以等下一个时钟刻度或让出执行权后重试。时钟错误和时间上限仍返回 `Err`。自定义时钟本身可能阻塞，并发竞争仍可能触发 CAS 重试。
+
 确定性测试或设备时钟可以通过 `Builder::clock_source(F)` 注入返回 Unix 毫秒数的线程安全闭包。克隆共享该时钟，独立构造的生成器可使用不同时间源。默认仍使用系统时钟（`std`）或 `set_time_source`（无 `std`）。
 
 当时间字段或有符号毫秒时钟达到上限，且该毫秒的所有序列已用完时，生成器会返回 `Error::OverTimeLimit`。此后即使时钟回拨，也不会等待或重新发放这些 ID。

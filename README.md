@@ -279,6 +279,13 @@ Available strategies:
 
 `wait_timeout(Duration)` is available with `std` and bounds the waiting period within one generation call using a monotonic clock. It is separate from the allowed wall-clock rollback magnitude. Calls can return `Error::WaitTimeout`; timestamps before the epoch are reported as `Error::BeforeEpoch` when they cannot be handled by the configured strategy.
 
+**Polling (unreleased)**. Use `sf.try_next_id()?` to decide when to retry, including
+in `no_std`. It returns `Some(id)` on success and `None` when a full sequence
+or the configured drift policy requires waiting. A pending call consumes no
+ID and ignores the wait timeout. Retry on a later clock tick or yield to your
+scheduler. Clock errors and the terminal time limit still return `Err`.
+A custom clock can block and concurrent writers can cause CAS retries.
+
 For deterministic tests or a device clock, use `Builder::clock_source(F)` with a thread-safe closure returning Unix milliseconds. Clones share that clock; each independently built generator can use its own source. The default remains the system clock with `std`, or `set_time_source` without it.
 
 Once all sequences at the last representable millisecond have been issued,

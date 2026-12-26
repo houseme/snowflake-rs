@@ -138,3 +138,17 @@ fn batches_cross_clock_boundaries_without_reusing_sequences() {
         assert_unique(ids, 6);
     });
 }
+
+#[test]
+fn concurrent_polls_race_for_the_last_sequence() {
+    loom::model(|| {
+        let sf = generator(|| 1);
+        let mut ids = sf.next_ids(3).unwrap();
+        let other = sf.clone();
+        let poll = loom::thread::spawn(move || other.try_next_id().unwrap());
+        ids.extend(sf.try_next_id().unwrap());
+        ids.extend(poll.join().unwrap());
+        assert_unique(ids, 4);
+        assert_eq!(sf.try_next_id().unwrap(), None);
+    });
+}

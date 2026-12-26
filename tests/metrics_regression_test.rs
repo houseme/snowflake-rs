@@ -140,8 +140,9 @@ fn timed_out_batches_count_only_the_successful_prefix() {
             Err(snowflake_me::Error::WaitTimeout)
         ));
         assert_eq!(ids.len(), 2);
+        assert_eq!(sf.try_next_id().unwrap(), None);
     });
     let values = counters(&snapshotter);
     assert_eq!(values["snowflake_ids_generated_total"], 4);
-    assert_eq!(values["snowflake_sequence_exhaustion_total"], 1);
+    assert_eq!(values["snowflake_sequence_exhaustion_total"], 2);
 }
