@@ -35,7 +35,7 @@ jobs:
         with:
           components: clippy
       - name: Install required cargo
-        run: cargo install clippy-sarif sarif-fmt
+        run: cargo install --locked clippy-sarif@0.8.0 sarif-fmt@0.8.0
       - name: Run rust-clippy
         run:
           cargo clippy
