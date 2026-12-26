@@ -14,6 +14,7 @@ use criterion::{
 };
 use snowflake_me::{Error, Snowflake, SnowflakeId};
 use std::hint::black_box;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -91,6 +92,32 @@ fn bench_next_id(c: &mut Criterion) {
     c.bench_function("next_id/fixed_clock/single", |b| {
         b.iter(|| black_box(sf.next_id().unwrap()))
     });
+    let mut group = c.benchmark_group("next_ids/fixed_clock");
+    for count in [1, 8, 32, 100] {
+        let mut ids = Vec::with_capacity(count);
+        group.throughput(Throughput::Elements(count as u64));
+        group.bench_function(BenchmarkId::new("batch_reuse", count), |b| {
+            b.iter(|| {
+                ids.clear();
+                sf.next_ids_into(count, &mut ids).unwrap();
+                black_box(ids.as_slice());
+            })
+        });
+    }
+    group.finish();
+
+    // Exercise a timestamp transition on every call, including the clock increment.
+    let tick = AtomicI64::new(0);
+    let sf = Snowflake::builder()
+        .machine_id(&|| Ok(1))
+        .data_center_id(&|| Ok(1))
+        .start_time(0)
+        .clock_source(move || tick.fetch_add(1, Ordering::Relaxed))
+        .finalize()
+        .unwrap();
+    c.bench_function("next_id/advancing_clock/single", |b| {
+        b.iter(|| black_box(sf.next_id().unwrap()))
+    });
     #[cfg(feature = "std")]
     bench_stalled_clock(c);
 }
@@ -106,6 +133,9 @@ fn bench_stalled_clock(c: &mut Criterion) {
         .finalize()
         .unwrap();
     sf.next_ids(4096).unwrap();
+    c.bench_function("stalled_clock/poll", |b| {
+        b.iter(|| assert_eq!(black_box(sf.try_next_id().unwrap()), None))
+    });
     c.bench_function("stalled_clock/zero_timeout", |b| {
         b.iter(|| assert!(matches!(black_box(sf.next_id()), Err(Error::WaitTimeout))))
     });

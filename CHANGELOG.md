@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add `Snowflake::try_next_id()` for callers that schedule their own retries, including `no_std` applications. It returns `Ok(None)` when a clock wait would be necessary.
+- Cover clock transitions, small batches and polling under contention in benchmarks, property tests and Loom.
+
+### Changed
+
+- Store the last reserved ID directly in the shared atomic and use one reservation loop for single and batch calls. The ID layout and wire encodings are unchanged.
+- Skip monotonic clock reads for zero wait timeouts. Use the positional encoder for binary and hexadecimal strings.
+
 ## [2.3.0] - 2026-12-20
 
 ### Fixed

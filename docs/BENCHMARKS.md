@@ -7,6 +7,7 @@ settings with each result. `cargo bench` uses the optimized bench profile.
 ```sh
 cargo bench --bench bench
 cargo bench --bench bench -- 'next_id/'
+cargo bench --bench bench -- 'next_ids/fixed_clock/'
 cargo bench --bench bench -- 'next_ids/high_capacity/'
 cargo bench --bench bench -- 'concurrent/high_capacity/'
 cargo bench --bench bench -- 'concurrent_batch/high_capacity/'
@@ -25,6 +26,9 @@ run, append `--test` after `--`; smoke runs verify execution, not performance.
 | `next_id/default_capacity/single` | Sustained generation with the default 41/12/5/5 layout and production clock. Sequence exhaustion and clock waiting are included. |
 | `next_id/high_capacity/single` | One call at a time with a 31/22/5/5 layout and a recent custom epoch, using the same production clock. The much higher sequence capacity helps expose clock, state update, and API costs. |
 | `next_id/fixed_clock/single` | A constant clock callback at the epoch and 53 sequence bits isolate reservation costs from the OS clock. |
+| `next_ids/fixed_clock/batch_reuse/{1,8,32,100}` | One reservation into a preallocated buffer with the same fixed clock. Compare time per batch at equal sizes. |
+| `next_id/advancing_clock/single` | An atomic counter advances one millisecond on every read. Each call pays for the counter and starts a new tick. |
+| `stalled_clock/poll` | The current tick is full. Check that `try_next_id()` returns `Ok(None)` on every call. |
 | `stalled_clock/zero_timeout` | With `std`, an exhausted millisecond and zero wait budget must return `Error::WaitTimeout` on each call. |
 | `concurrent/{default_capacity,high_capacity}/{1,2,4,8,16}` | Shared-state generation using persistent worker threads. Each Criterion iteration represents 1,000 IDs per worker. |
 | `concurrent_batch/{default_capacity,high_capacity}/{1,2,4,8,16}` | The same 1,000 IDs per worker in ten calls to `next_ids_into`, reusing a private vector per worker. |
@@ -70,10 +74,14 @@ those runs are not directly comparable to the production-clock `std` groups.
 
 ## Concurrent stress and tail latency
 
-The `std` integration test runs a small mixed workload in `cargo test`. Run
-the configurable workload in release mode on an otherwise idle machine.
+The `std` integration test runs a small mixed workload in `cargo test`.
+A separate fixed-clock test starts eight workers together, drains a single
+16-bit sequence using `try_next_id()`, then checks all 65,536 IDs against
+the expected node and sequence. Run the configurable workload in release
+mode on an otherwise idle machine.
 
 ```sh
+cargo test --locked --release --test stress competing_polls_fill_exactly_one_tick
 cargo test --locked --release --test stress -- --ignored --nocapture
 SNOWFLAKE_THREADS=16 SNOWFLAKE_ROUNDS=5000 SNOWFLAKE_BATCH=63 SNOWFLAKE_HIGH_CAPACITY=1 \
   cargo test --locked --release --test stress -- --ignored --nocapture
@@ -154,3 +162,39 @@ Earlier measurements that created threads inside every
 iteration, discarded single-call results, used one constant encoding value, or
 returned unchecked errors are not comparable to this suite. Never convert a
 short local benchmark into a universal speedup or production latency claim.
+
+## Local reservation comparison against 2.3.0
+
+The unreleased generator stores the last wire ID in the atomic so that single
+and batch reservations can claim consecutive IDs directly. Like
+[Snowdon](https://docs.rs/snowdon/0.2.0/snowdon/struct.Generator.html), it
+distinguishes temporary exhaustion from the end of the ID space.
+[For callers that handle retries themselves](https://crates.io/crates/ferroid/3.1.1),
+`try_next_id` lets the application schedule its next attempt without a runtime
+dependency. These measurements compare revisions of this crate only.
+
+Local Criterion runs used `d1abeb0` (A) and the working tree (B), Rust 1.101.0,
+Apple M5 Max, aarch64 macOS, default features, separate target directories and
+the same workloads. For each row, run the exact case in A1/B1/B2/A2 order
+with `--warm-up-time 0.25 --measurement-time 0.8 --sample-size 25 --noplot`.
+Values are Criterion time estimates. The change compares the mean of B1 and B2
+with the mean of A1 and A2. Negative means less time per iteration.
+
+| Case | A1 | B1 | B2 | A2 | Change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `concurrent_batch/high_capacity/4` (µs per 4,000 IDs) | 2.3001 | 1.7514 | 1.7770 | 2.3087 | −23.4% |
+| `concurrent/high_capacity/4` (µs per 4,000 IDs) | 503.62 | 486.38 | 498.93 | 504.04 | −2.2% |
+| `stalled_clock/zero_timeout` (ns) | 35.034 | 3.3819 | 3.3352 | 35.883 | −90.5% |
+| `encoding/hex` (ns) | 18.414 | 13.989 | 14.099 | 17.837 | −22.5% |
+| `encoding/base2` (ns) | 24.981 | 22.041 | 21.700 | 24.641 | −11.8% |
+
+The host had intermittent load and power settings were uncontrolled. Rows with
+more than 5% baseline drift were excluded. Single-thread generation with system,
+fixed and advancing clocks, the eight-ID fixed-clock batch and the 100-ID
+system-clock batch failed that check even on repeat runs. The small difference
+for four concurrent single-ID workers is within run-to-run variation. No general
+single-ID speedup is established. Default-layout capacity remains 4,096 IDs/ms.
+
+Four separate release stress runs verified 16,233,600 IDs in total, with
+uniqueness checked independently in each run. These used the four configurable
+workloads above, including strong CAS and batches spanning multiple milliseconds.

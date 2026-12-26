@@ -116,6 +116,46 @@ fn mixed_concurrent_reservations() {
 }
 
 #[test]
+fn competing_polls_fill_exactly_one_tick() {
+    let sf = Snowflake::builder()
+        .machine_id(&|| Ok(7))
+        .data_center_id(&|| Ok(3))
+        .start_time(0)
+        .clock_source(|| 1)
+        .wait_timeout(Duration::ZERO)
+        .bit_len_sequence(16)
+        .bit_len_time(37)
+        .finalize()
+        .unwrap();
+    let ready = Barrier::new(8);
+    let mut ids = thread::scope(|scope| {
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut local = Vec::new();
+                    ready.wait();
+                    while let Some(id) = sf.try_next_id().unwrap() {
+                        local.push(id);
+                        assert!(local.len() <= 1 << 16);
+                    }
+                    assert!(local.is_sorted());
+                    local
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|h| h.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    ids.sort_unstable();
+    assert_eq!(ids.len(), 1 << 16);
+    for (seq, id) in ids.into_iter().enumerate() {
+        assert_eq!(id, sf.compose(1, 3, 7, seq as u64).unwrap());
+    }
+}
+
+#[test]
 #[ignore = "configurable release stress run, see docs/BENCHMARKS.md"]
 fn stress() {
     let setting = |key, default| match std::env::var(key) {
